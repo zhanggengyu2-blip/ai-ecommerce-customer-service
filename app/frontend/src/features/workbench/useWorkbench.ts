@@ -37,7 +37,7 @@ export function useWorkbench(options: { repository?: WorkbenchRepository; live?:
   const composer = computed(() => current.value ? draftFor(current.value.id) : null);
   function update(row: WorkbenchConversation) {
     refreshVersion++;
-    if (options.live) conversations.value = conversations.value.filter(c => c.customerId !== row.customerId || c.id === row.id);
+    if (options.live) conversations.value = conversations.value.filter(c => c.customerId !== row.customerId || c.storeId !== row.storeId || c.id === row.id);
     const index = conversations.value.findIndex(c => c.id === row.id);
     if (index >= 0) conversations.value[index] = row;
     else conversations.value.push(row);

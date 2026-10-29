@@ -11,7 +11,7 @@ from alembic.operations import Operations
 from app.models import Base
 
 ROOT = Path(__file__).resolve().parents[2]
-HEAD = '20261029_04'
+HEAD = '20261029_05'
 
 
 def configuration(engine):

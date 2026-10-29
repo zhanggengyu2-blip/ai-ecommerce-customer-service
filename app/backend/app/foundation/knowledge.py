@@ -1,11 +1,11 @@
 """Tenant-scoped knowledge authoring; only prepared versions become searchable."""
 import uuid
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_, and_
 from app.models import KnowledgeCategory, Document, DocumentVersion, Chunk, KnowledgeJob, utcnow
 from app.services.knowledge_lifecycle import utc_naive
 from . import model_runtime as M
 from .reception import writing
-from .security import fail, store_for
+from .security import fail, store_for, require_store, require_admin
 from .views import iso
 from .model_config import job_view
 from .ai_schemas import ChunkSettings, PublishInput
@@ -33,12 +33,18 @@ def category_for(db, tenant_id, ident, *, locked=False):
     return row
 
 
-def document_for(db, tenant_id, ident, *, locked=False):
-    query=select(Document).where(Document.id==ident,Document.tenant_id==tenant_id,
-        Document.account_id==store_for(db,tenant_id).id)
+def document_for(db, tenant_id, ident, *, locked=False, identity=None, account_id=None, write=False):
+    query=select(Document).where(Document.id==ident,Document.tenant_id==tenant_id)
     if locked:query=query.with_for_update().execution_options(populate_existing=True)
     row=db.scalar(query)
     if row is None:fail(404,'DOCUMENT_NOT_FOUND','知识不存在')
+    if row.scope == 'TENANT' and row.account_id is None:
+        if identity and write:require_admin(db,identity)
+    else:
+        if identity:require_store(db,identity,row.account_id)
+        if account_id is not None and row.account_id!=account_id:
+            fail(404,'DOCUMENT_NOT_FOUND','知识不属于当前店铺')
+        store_for(db,tenant_id,row.account_id)
     return row
 
 
@@ -75,7 +81,7 @@ def document_view(db, doc, *, detail=False):
         state='未生效' if published.effective_from and utc_naive(published.effective_from)>utc_naive() else '已过期'
     job=db.scalar(select(KnowledgeJob).where(KnowledgeJob.tenant_id==doc.tenant_id,
         KnowledgeJob.document_version_id==latest.id).order_by(KnowledgeJob.created_at.desc()).limit(1)) if latest else None
-    result={'id':doc.id,'title':doc.title,'category_id':doc.category_id,'enabled':doc.is_active,'revision':doc.revision,
+    result={'id':doc.id,'scope':doc.scope,'store_id':doc.account_id,'title':doc.title,'category_id':doc.category_id,'enabled':doc.is_active,'revision':doc.revision,
         'updated_at':iso(doc.updated_at),'state':state,'active_version_id':usable.id if usable else None,
         'published':version_view(db,published,include_content=detail),
         'candidate':version_view(db,latest,include_content=detail) if latest and latest.status!='PUBLISHED' else None,
@@ -95,15 +101,18 @@ def publish(db, identity, body, *, restore_of=None):
         if not model or model.value.get('schema_version')!=2:fail(409,'MODELS_REQUIRED','请先完成三个模型的配置')
         M.runtime(identity.tenant_id,model.value)
         category_for(db,identity.tenant_id,body.category_id,locked=True)
+        account_id=None if body.scope=='TENANT' else require_store(db,identity,body.store_id).id
+        if body.scope=='TENANT':require_admin(db,identity)
         if body.document_id:
-            doc=document_for(db,identity.tenant_id,body.document_id,locked=True)
+            doc=document_for(db,identity.tenant_id,body.document_id,locked=True,identity=identity,write=True)
+            if (doc.account_id,doc.scope)!=(account_id,body.scope):fail(409,'SCOPE_IMMUTABLE','已有知识的店铺和共享范围不能变更')
             if doc.revision!=body.expected_revision:fail(409,'DOCUMENT_CHANGED','知识已被修改，请刷新后再发布')
         else:
             if body.expected_revision!=0:fail(409,'DOCUMENT_CHANGED','新知识的初始版本应为 0')
             if db.scalar(select(Document.id).where(Document.tenant_id==identity.tenant_id,
-                    Document.account_id==store_for(db,identity.tenant_id).id,Document.title==body.title).with_for_update()):
+                    Document.account_id==account_id,Document.title==body.title).with_for_update()):
                 fail(409,'DOCUMENT_EXISTS','本店已有同名知识，请在原知识上编辑')
-            doc=Document(tenant_id=identity.tenant_id,account_id=store_for(db,identity.tenant_id).id,
+            doc=Document(tenant_id=identity.tenant_id,account_id=account_id,scope=body.scope,
                 title=body.title,category_id=body.category_id,updated_by_user_id=identity.user_id)
             db.add(doc);db.flush()
         pending=db.scalar(select(KnowledgeJob.id).join(DocumentVersion,KnowledgeJob.document_version_id==DocumentVersion.id)
@@ -128,20 +137,22 @@ def publish(db, identity, body, *, restore_of=None):
 
 
 def restore(db, identity, ident, body):
-    doc=document_for(db,identity.tenant_id,ident)
+    doc=document_for(db,identity.tenant_id,ident,identity=identity,write=True)
     previous=db.scalars(select(DocumentVersion).where(DocumentVersion.document_id==doc.id,
         DocumentVersion.status=='PUBLISHED').order_by(DocumentVersion.version.desc()).limit(2)).all()
     if len(previous)<2:fail(409,'NO_PREVIOUS_VERSION','没有上一已发布版本可以恢复')
     source=previous[1]
-    request=PublishInput(document_id=doc.id,expected_revision=body.expected_revision,category_id=doc.category_id,
+    request=PublishInput(store_id=doc.account_id,scope=doc.scope,document_id=doc.id,expected_revision=body.expected_revision,category_id=doc.category_id,
         title=doc.title,content=source.content,purpose=source.purpose,
         settings=source.chunk_settings or ChunkSettings().model_dump(),
         effective_from=iso(source.effective_from),effective_until=iso(source.effective_until))
     return publish(db,identity,request,restore_of=source.id)
 
 
-def active_documents(db, tenant_id, category_id=None):
-    where=[Document.tenant_id==tenant_id,Document.account_id==store_for(db,tenant_id).id,Document.is_active.is_(True)]
+def active_documents(db, tenant_id, category_id=None, *, account_id=None):
+    account_id=store_for(db,tenant_id,account_id).id
+    where=[Document.tenant_id==tenant_id,or_(and_(Document.scope=='STORE',Document.account_id==account_id),
+        and_(Document.scope=='TENANT',Document.account_id.is_(None))),Document.is_active.is_(True)]
     if category_id:where.append(Document.category_id==category_id)
     result=[]
     for doc in db.scalars(select(Document).where(*where).order_by(Document.id)).all():

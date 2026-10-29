@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue';
+import {platformLabels,matchesScope} from '../../features/live/multichannel';
 import { ElMessage } from 'element-plus/es/components/message/index.mjs';
 import { useWorkbench, WorkbenchKey } from '../../features/workbench/useWorkbench';
 import type { WorkbenchConversation, WorkbenchOrder, WorkbenchTicket } from '../../features/workbench/types';
@@ -15,7 +16,9 @@ defineProps<{ embedded?: boolean }>();
 const context = inject(WorkbenchKey) || useWorkbench();
 const { capabilities, loadError, refresh, conversations, current, selectedId, staff, loading, presenceBusy, actionBusy, composer, isOwner,
   select, toggleAssist, setOnline, claim, close, reopen, send, attach, incoming, saveTicket, generate } = context;
-const search = ref('');
+const search = ref(''), platformFilter=ref(''), storeFilter=ref('');
+const storeOptions=computed(()=>[...new Map(conversations.value.filter(c=>!platformFilter.value||c.platformCode===platformFilter.value).map(c=>[c.storeId,{id:c.storeId,name:c.storeName}])).values()].filter(s=>s.id));
+watch(platformFilter,()=>storeFilter.value='');
 const filter = ref('all');
 const mobileChat = ref(false), mobileRelated = ref(false);
 const ordersExpanded = ref(false);
@@ -29,10 +32,10 @@ function requestClose() { if (current.value && isOwner.value) { closingId.value 
 async function confirmClose() { if (closingId.value === null) return; await close(closingId.value); closeConfirm.value = false; }
 const historyOpen = ref(false), historyId = ref<number | null>(null);
 const contacts = computed(() => {
-  const latest = new Map<number, WorkbenchConversation>();
+  const latest = new Map<string, WorkbenchConversation>();
   for (const row of conversations.value) {
-    const previous = latest.get(row.customerId);
-    if (!previous || row.id > previous.id) latest.set(row.customerId, row);
+    const previous = latest.get(`${row.storeId}:${row.customerId}`);
+    if (!previous || row.id > previous.id) latest.set(`${row.storeId}:${row.customerId}`, row);
   }
   return [...latest.values()];
 });
@@ -52,7 +55,7 @@ const tabs = computed(() => [
 const filtered = computed(() => contacts.value.filter(c => {
   const matches = filter.value === 'all' || (filter.value === 'online' && ['AI_ACTIVE', 'HUMAN_ACTIVE'].includes(c.status))
     || (filter.value === 'waiting' && c.status === 'WAITING_USER') || (filter.value === 'closed' && c.status === 'CLOSED');
-  return matches && `${c.customer} ${c.id}`.toLowerCase().includes(search.value.trim().toLowerCase());
+  return matchesScope(c,platformFilter.value,storeFilter.value) && matches && `${c.customer} ${c.id} ${c.latestMessage||''} ${c.storeName||''}`.toLowerCase().includes(search.value.trim().toLowerCase());
 }).sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt) || b.id - a.id));
 const canSend = computed(() => isOwner.value && !!composer.value && composer.value.phase !== 'generating' && !composer.value.sending
   && (!!composer.value.text.trim() || !!composer.value.images.length));
@@ -63,7 +66,7 @@ const assistLabel = computed(() => !composer.value?.enabled ? '已关闭，可�
   : composer.value.phase === 'error' ? '生成失败，可直接手动回复'
   : composer.value.phase === 'ready' ? '已生成，可编辑后发送' : '已开启，等待客户新消息');
 
-watch([search, filter], () => {
+watch([search, filter, platformFilter, storeFilter], () => {
   if (!filtered.value.some(c => c.id === selectedId.value)) select(filtered.value[0]?.id ?? null);
 });
 watch(selectedId, () => { ordersExpanded.value = false; emojiOpen.value = false; historyId.value = null; });
@@ -109,12 +112,12 @@ function addEmoji(emoji: string) { if (composer.value) { composer.value.text += 
     <div class="wb-workspace">
       <main class="wb-columns" :class="{ 'show-mobile-chat': mobileChat, 'show-related': mobileRelated }">
         <section class="wb-conversations" aria-label="会话列表">
-          <div class="wb-search"><Icon name="Search" /><input v-model="search" placeholder="搜索客户或会话" aria-label="搜索客户或会话" /><button v-if="search" class="wb-icon-button" @click="search = ''" aria-label="清空搜索"><Icon name="Close" /></button></div>
+          <div v-if="!capabilities.assist" class="v2-scope-filters"><select v-model="platformFilter" aria-label="平台筛选"><option value="">全部平台</option><option v-for="(label,key) in platformLabels" :key="key" :value="key">{{label}}</option></select><select v-model="storeFilter" aria-label="店铺筛选"><option value="">全部已授权店铺</option><option v-for="s in storeOptions" :key="s.id" :value="String(s.id)">{{s.name}}</option></select></div><div class="wb-search"><Icon name="Search" /><input v-model="search" placeholder="搜索客户或会话" aria-label="搜索客户或会话" /><button v-if="search" class="wb-icon-button" @click="search = ''" aria-label="清空搜索"><Icon name="Close" /></button></div>
           <div class="wb-conversation-tabs" role="tablist" aria-label="会话状态"><button v-for="tab in tabs" :key="tab.id" :class="{ active: filter === tab.id }" role="tab" :aria-selected="filter === tab.id" @click="filter = tab.id">{{ tab.label }}<span v-if="tab.count" class="wb-count-amber">{{ tab.count }}</span></button></div>
           <div v-if="loadError" class="live-error" role="alert">{{loadError}} <button @click="refresh">重试</button></div><div class="wb-conversation-rows">
             <div v-if="loading" class="wb-list-loading" aria-label="正在加载会话"><div v-for="i in 5" :key="i" class="wb-skeleton-row"></div></div>
             <button v-for="row in filtered" v-else :key="row.id" class="wb-conversation-row" :class="{ selected: selectedId === row.id, unread: row.unread }" :aria-label="`${row.customer}，${statusLabels[row.status]}，会话 ${row.id}`" :aria-pressed="selectedId === row.id" @click="chooseConversation(row.id)">
-              <span class="wb-unread-dot" :class="{ waiting: row.status === 'WAITING_USER' }"></span><span class="wb-avatar" :class="row.tone">{{ row.avatar }}</span><span class="wb-conversation-summary"><span class="wb-conversation-first"><strong>{{ row.customer }}</strong><time>{{ timeOf(row.lastMessageAt) }}</time></span><span class="wb-conversation-status"><span class="wb-status" :class="row.status === 'WAITING_USER' ? 'waiting' : row.status === 'HUMAN_ACTIVE' ? 'human' : row.status === 'AI_ACTIVE' ? 'ai' : 'closed'">{{ row.status === 'HUMAN_ACTIVE' && row.agentId !== staff.id ? `${row.agent?.replace('客服', '')}接待` : statusLabels[row.status] }}</span></span><span class="wb-conversation-preview">{{ previewOf(row) }}</span></span>
+              <span class="wb-unread-dot" :class="{ waiting: row.status === 'WAITING_USER' }"></span><span class="wb-avatar" :class="row.tone">{{ row.avatar }}</span><span class="wb-conversation-summary"><span class="wb-conversation-first"><strong>{{ row.customer }}</strong><time>{{ timeOf(row.lastMessageAt) }}</time></span><span class="wb-conversation-status"><span class="wb-status" :class="row.status === 'WAITING_USER' ? 'waiting' : row.status === 'HUMAN_ACTIVE' ? 'human' : row.status === 'AI_ACTIVE' ? 'ai' : 'closed'">{{ row.status === 'HUMAN_ACTIVE' && row.agentId !== staff.id ? `${row.agent?.replace('客服', '')}接待` : statusLabels[row.status] }}</span></span><small v-if="row.storeName" class="v2-store-tag">{{platformLabels[row.platformCode||'']}} · {{row.storeName}}</small><span class="wb-conversation-preview">{{ previewOf(row) }}</span></span>
             </button>
             <div v-if="!loading && !filtered.length" class="wb-list-empty"><Icon name="Search" /><strong>没有匹配的会话</strong><span>试试其他名称或会话编号</span><button v-if="search" class="wb-text-button" @click="search = ''">清空搜索</button></div>
           </div>
@@ -123,7 +126,7 @@ function addEmoji(emoji: string) { if (composer.value) { composer.value.text += 
 
         <section class="wb-chat" aria-label="聊天区">
           <template v-if="current">
-            <div class="wb-chat-head"><button class="wb-icon-button wb-mobile-back" @click="mobileChat = false" aria-label="返回会话列表"><Icon name="ArrowLeft" /></button><span class="wb-avatar" :class="current.tone">{{ current.avatar }}</span><div class="wb-chat-identity"><div><h2>{{ current.customer }}</h2><span class="wb-status" :class="current.status === 'WAITING_USER' ? 'waiting' : current.status === 'HUMAN_ACTIVE' ? 'human' : current.status === 'CLOSED' ? 'closed' : 'ai'">{{ statusLabels[current.status] }}</span></div><small>{{ current.status === 'HUMAN_ACTIVE' ? `当前客服：${current.agent?.replace('客服', '')}` : current.status === 'WAITING_USER' ? '本店在线客服共享等待' : current.status === 'AI_ACTIVE' ? 'AI 正在为客户接待' : `会话 #${current.id}` }}</small></div><div class="wb-chat-actions"><button v-if="current.history.length" class="wb-text-button wb-history-link" @click="historyOpen = true">历史会话</button><button class="wb-icon-button wb-mobile-related" @click="mobileRelated = !mobileRelated" aria-label="查看相关订单与工单"><Icon name="ShoppingBag" /></button><button v-if="isOwner" class="wb-btn wb-close-button" :disabled="actionBusy || composer?.sending" @click="requestClose">完结会话</button><button v-else-if="current.status === 'WAITING_USER' || (!capabilities.assist && current.status === 'AI_ACTIVE')" class="wb-btn primary" :disabled="actionBusy || !staff.online" @click="claimCurrent"><Icon v-if="actionBusy" name="Loading" spin />接入会话</button></div></div>
+            <div class="wb-chat-head"><button class="wb-icon-button wb-mobile-back" @click="mobileChat = false" aria-label="返回会话列表"><Icon name="ArrowLeft" /></button><span class="wb-avatar" :class="current.tone">{{ current.avatar }}</span><div class="wb-chat-identity"><div><h2>{{ current.customer }}</h2><span class="wb-status" :class="current.status === 'WAITING_USER' ? 'waiting' : current.status === 'HUMAN_ACTIVE' ? 'human' : current.status === 'CLOSED' ? 'closed' : 'ai'">{{ statusLabels[current.status] }}</span></div><small v-if="current.storeName">{{platformLabels[current.platformCode||'']}} · {{current.storeName}}</small><small>{{ current.status === 'HUMAN_ACTIVE' ? `当前客服：${current.agent?.replace('客服', '')}` : current.status === 'WAITING_USER' ? '本店在线客服共享等待' : current.status === 'AI_ACTIVE' ? 'AI 正在为客户接待' : `会话 #${current.id}` }}</small></div><div class="wb-chat-actions"><button v-if="current.history.length" class="wb-text-button wb-history-link" @click="historyOpen = true">历史会话</button><button class="wb-icon-button wb-mobile-related" @click="mobileRelated = !mobileRelated" aria-label="查看相关订单与工单"><Icon name="ShoppingBag" /></button><button v-if="isOwner" class="wb-btn wb-close-button" :disabled="actionBusy || composer?.sending" @click="requestClose">完结会话</button><button v-else-if="current.status === 'WAITING_USER' || (!capabilities.assist && current.status === 'AI_ACTIVE')" class="wb-btn primary" :disabled="actionBusy || !staff.online" @click="claimCurrent"><Icon v-if="actionBusy" name="Loading" spin />接入会话</button></div></div>
 
             <MessageTimeline :key="current.id" :messages="timeline" :orders="current.orders" :customer="current.customer" :tone="current.tone" :active="mobileChat" @order="openOrder" @image="imageUrl = $event; imageOpen = true" />
 

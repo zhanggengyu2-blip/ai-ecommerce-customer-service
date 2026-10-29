@@ -59,3 +59,61 @@ class MultichannelTests(unittest.TestCase):
         self.assertEqual([s['id'] for s in self.client.get('/api/admin/stores',headers=auth).json()['items']],[self.a['account_id']])
         self.assertEqual(self.client.put(f'/api/admin/users/{uid}/stores',headers=self.auth,json={'store_ids':[self.b['account_id']]}).status_code,404)
         self.assertEqual(self.client.get('/api/admin/stores?management=true',headers=auth).status_code,403)
+
+import test_models_knowledge as fixtures
+from app.foundation import workers as W, retrieval as Q, model_runtime as M
+from app.models import QuestionTrace, Chunk, Document
+
+class MultistoreAiTests(unittest.TestCase):
+    setUp=fixtures.ModelsKnowledgeTests.setUp
+    tearDown=fixtures.ModelsKnowledgeTests.tearDown
+    provider=fixtures.ModelsKnowledgeTests.provider
+    models_body=fixtures.ModelsKnowledgeTests.models_body
+    configure=fixtures.ModelsKnowledgeTests.configure
+    category=fixtures.ModelsKnowledgeTests.category
+    publish=fixtures.ModelsKnowledgeTests.publish
+    finish_publish=fixtures.ModelsKnowledgeTests.finish_publish
+    login=F.FoundationTests.login
+    guest=F.FoundationTests.guest
+    online=F.FoundationTests.online
+    send=F.FoundationTests.send
+    claim=F.FoundationTests.claim
+    cleanup_mysql=F.FoundationTests.cleanup_mysql
+    second_store=MultichannelTests.second_store
+    restricted=MultichannelTests.restricted
+
+    def test_publication_recall_reply_and_traces_follow_actual_store(self):
+        self.configure();cat=self.category();aid=self.a['account_id']
+        first=self.publish(cat,text='A 店专属口令 AA-SECRET。',store_id=aid);self.finish_publish(first)
+        second=self.second_store()
+        result=self.publish(cat,text='B 店专属口令 BB-SECRET。',store_id=second);self.finish_publish(result)
+        shared=self.publish(cat,title='公司规范',text='共享规范：礼貌接待。',scope='TENANT');self.finish_publish(shared)
+        uid,auth=self.restricted([aid])
+        self.assertEqual(self.client.get(f"/api/admin/documents/{result['document_id']}",headers=auth).status_code,404)
+        self.assertEqual(self.client.get('/api/admin/knowledge/jobs/'+result['job']['id'],headers=auth).status_code,404)
+        self.assertEqual(self.client.post('/api/admin/recall-tests',headers=auth,json={'store_id':second,'query':'口令'}).status_code,404)
+        for sid,expected,forbidden in [(aid,'AA-SECRET','BB-SECRET'),(second,'BB-SECRET','AA-SECRET')]:
+            response=self.client.post('/api/admin/recall-tests',headers=self.auth,json={'store_id':sid,'query':'口令与共享规范'})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertIn(expected,response.text);self.assertNotIn(forbidden,response.text)
+            self.assertIn('共享规范',response.text)
+        r=self.client.put('/api/admin/settings/reception',headers=self.auth,json={'enabled':True,'expected_version':0})
+        self.assertEqual(r.status_code,200,r.text)
+        customer,thread,c=self.guest('jd-b');self.send(customer,thread,content='B店的口令？');W.run_once(self.sessions)
+        rows=self.client.get(f'/api/customer/threads/{thread}/messages',headers=customer).json()['items']
+        self.assertIn('BB-SECRET',rows[-1]['content']);self.assertNotIn('AA-SECRET',str(rows))
+        trace=rows[-1]['trace_id']
+        self.assertEqual(self.client.get('/api/admin/traces/'+trace,headers=auth).status_code,404)
+        with self.sessions() as db:self.assertEqual(db.scalar(select(QuestionTrace.account_id).where(QuestionTrace.trace_id==trace)),second)
+        changed=self.client.put('/api/admin/settings/models',headers=self.auth,json=self.models_body(1,512,False))
+        self.assertTrue(changed.json()['preparing']);W.run_once(self.sessions)
+        with self.sessions() as db:self.assertTrue(all(len(c.embedding)==512 for c in db.scalars(select(Chunk)).all()))
+
+    def test_disabled_store_during_model_call_discards_reply(self):
+        self.configure();cat=self.category();aid=self.a['account_id'];second=self.second_store()
+        self.finish_publish(self.publish(cat,store_id=second))
+        self.client.put('/api/admin/settings/reception',headers=self.auth,json={'enabled':True,'expected_version':0})
+        customer,thread,c=self.guest('jd-b');self.send(customer,thread,content='测试口令')
+        self.answer_hook=lambda:self.client.patch(f'/api/admin/stores/{second}',headers=self.auth,json={'active':False})
+        W.run_once(self.sessions)
+        with self.sessions() as db:self.assertEqual(db.scalar(select(func.count()).select_from(Message).where(Message.sender_type=='AI')),0)

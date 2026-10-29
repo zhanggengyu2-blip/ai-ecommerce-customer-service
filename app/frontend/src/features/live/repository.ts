@@ -19,9 +19,10 @@ export function createLiveRepository(): WorkbenchRepository {
     receptions.set(c.id, c);
     const messages = await readMessages(api, `/api/agent/threads/${c.thread_id}/messages`, threadMessages.get(c.thread_id));
     threadMessages.set(c.thread_id, messages);
-    const history = await allPages<Reception>(api, `/api/admin/conversations?customer_id=${c.user_id}`);
+    const history = await allPages<Reception>(api, `/api/admin/conversations?customer_id=${c.user_id}&store_id=${c.store_id}`);
     history.forEach(h => receptions.set(h.id, h));
     const row: WorkbenchConversation = { id: c.id, customerId: c.user_id, customer: c.customer_name,
+      storeId:c.store_id, storeName:c.store_name, platformCode:c.platform_code, latestMessage:c.latest_message,
       avatar: c.customer_name[0] || '客', tone: 'blue', status: c.status,
       agentId: c.current_agent_id, agent: c.agent_name, lastMessageAt: c.last_message_at,
       waitingSince: c.handoff_requested_at || undefined, unread: false,

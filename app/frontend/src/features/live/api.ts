@@ -1,4 +1,5 @@
 export interface Reception {
+  store_id:number; store_name:string; platform_code:string; latest_message:string;
   id: number; thread_id: number; user_id: number; customer_name: string;
   status: 'AI_ACTIVE' | 'WAITING_USER' | 'HUMAN_ACTIVE' | 'CLOSED';
   current_agent_id: number | null; agent_name: string | null;
@@ -6,7 +7,7 @@ export interface Reception {
   started_at: string; last_message_at: string; closed_at: string | null;
   handoff_requested_at: string | null; consultation_summary: string | null;
 }
-export interface Staff { id: number; display_name: string; username: string; active: boolean; work_status: string }
+export interface Staff { is_admin:boolean; id: number; display_name: string; username: string; active: boolean; work_status: string }
 export interface StoredMessage {
   id: number; conversation_id: number; thread_id: number; sender_type: string;
   sender_name: string; content: string; created_at: string;

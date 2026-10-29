@@ -8,9 +8,9 @@ from .ai_schemas import RouteOutput, AnswerOutput
 from .model_config import retrieval_config
 
 
-def snapshot(db, tenant_id, roles, category_id=None):
+def snapshot(db, tenant_id, roles, category_id=None, *, account_id=None):
     space=M.vector_space(tenant_id,roles['embedding']);documents=[]
-    for doc,version,category in K.active_documents(db,tenant_id,category_id):
+    for doc,version,category in K.active_documents(db,tenant_id,category_id,account_id=account_id):
         chunks=db.scalars(select(Chunk).where(Chunk.tenant_id==tenant_id,Chunk.account_id==doc.account_id,
             Chunk.document_version_id==version.id,Chunk.embedding_space==space).order_by(Chunk.ordinal)).all()
         documents.append({'id':doc.id,'revision':doc.revision,'version_id':version.id,'version':version.version,

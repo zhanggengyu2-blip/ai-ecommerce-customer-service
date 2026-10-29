@@ -9,7 +9,7 @@ class QuestionTrace(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), unique=True)
     tenant_id: Mapped[int] = mapped_column(Integer, default=1, index=True)
-    account_id: Mapped[int] = mapped_column(ForeignKey('channel_account.id'), default=1, index=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey('channel_account.id'), nullable=True, index=True)
     conversation_id: Mapped[int | None] = mapped_column(ForeignKey('conversation.id'), nullable=True, index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey('user.id'), nullable=True, index=True)
     question_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

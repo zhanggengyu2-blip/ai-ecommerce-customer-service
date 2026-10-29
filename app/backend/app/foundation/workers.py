@@ -13,6 +13,8 @@ from . import model_runtime as M, providers as P, knowledge as K, retrieval as Q
 from .ai_schemas import ChunkSettings
 from .trace_store import Trace
 from .reception import writing
+from .security import store_for
+from app.models import ChannelAccount
 
 
 class JobConflict(Exception):
@@ -74,25 +76,32 @@ def run_knowledge(sessions, ident, token):
             if not job or job.claim_token!=token:return
             if job.attempts>3:raise P.ProviderError('后台处理重试次数已到上限','retry_exhausted')
             tenant_id,actor_id,kind=job.tenant_id,job.created_by_user_id,job.kind
-            from .security import store_for
-            account_id=store_for(db,tenant_id).id
+            from .security import store_for, Identity, require_store, require_admin
+            account_id=None
             config=db.get(ConfigVersion,job.config_id) if kind=='REBUILD' else M.current(db,tenant_id)
             if not config or config.tenant_id!=tenant_id:raise JobConflict()
             roles=M.runtime(tenant_id,config.value);config_id=config.id;used_version=config.version
             if kind=='PUBLISH':
                 version=db.get(DocumentVersion,job.document_version_id);version_id=version.id
                 doc=K.document_for(db,tenant_id,version.document_id)
+                actor=db.get(User,actor_id)
+                if not actor or not actor.active:raise JobConflict()
+                internal=Identity(actor_id,tenant_id,'staff')
+                if doc.scope=='TENANT':
+                    if not actor.is_admin:raise JobConflict()
+                else:require_store(db,internal,doc.account_id)
+                account_id=doc.account_id
                 if doc.revision!=job.expected_revision:raise JobConflict()
                 source=version.content;settings=ChunkSettings.model_validate(version.chunk_settings or {})
                 purpose=version.purpose;metadata=dict(job.source_revisions or {});expected=job.expected_revision
             else:
-                if config.status!='PREPARING':raise JobConflict()
+                if config.status!='PREPARING' or not db.get(User,actor_id).is_admin:raise JobConflict()
                 base_version=job.based_on_config
-                documents=db.scalars(select(Document).where(Document.tenant_id==tenant_id,Document.account_id==account_id)).all()
+                documents=db.scalars(select(Document).where(Document.tenant_id==tenant_id)).all()
                 revisions={str(d.id):d.revision for d in documents}
                 chunks=db.execute(select(Chunk.id,Chunk.content).join(DocumentVersion,Chunk.document_version_id==DocumentVersion.id)
                     .join(Document,DocumentVersion.document_id==Document.id).where(Chunk.tenant_id==tenant_id,
-                        Chunk.account_id==account_id,Document.tenant_id==tenant_id,Document.account_id==account_id,
+                        Document.tenant_id==tenant_id,
                         DocumentVersion.status.in_(('PUBLISHED','ARCHIVED'))).order_by(Chunk.id)).all()
                 chunk_ids=[r.id for r in chunks];texts=[r.content for r in chunks]
         trace=Trace(sessions.kw['bind'],tenant_id=tenant_id,account_id=account_id,user_id=actor_id,
@@ -123,6 +132,9 @@ def run_knowledge(sessions, ident, token):
             if kind=='PUBLISH':
                 version=db.scalar(select(DocumentVersion).where(DocumentVersion.id==version_id).with_for_update().execution_options(populate_existing=True))
                 doc=K.document_for(db,tenant_id,version.document_id,locked=True)
+                if doc.scope=='TENANT':
+                    if not actor.is_admin:raise JobConflict()
+                else:require_store(db,Identity(actor_id,tenant_id,'staff'),doc.account_id)
                 if doc.revision!=expected or not latest or latest.version!=used_version:raise JobConflict()
                 K.category_for(db,tenant_id,metadata['category_id'],locked=True)
                 for ordinal,(text,vector) in enumerate(zip(texts,vectors),1):
@@ -134,14 +146,13 @@ def run_knowledge(sessions, ident, token):
             else:
                 candidate=db.scalar(select(ConfigVersion).where(ConfigVersion.id==config_id).with_for_update().execution_options(populate_existing=True))
                 if not candidate or candidate.status!='PREPARING' or (latest.version if latest else 0)!=base_version:raise JobConflict()
-                now_revisions={str(d.id):d.revision for d in db.scalars(select(Document).where(Document.tenant_id==tenant_id,
-                    Document.account_id==account_id).with_for_update().execution_options(populate_existing=True)).all()}
+                now_revisions={str(d.id):d.revision for d in db.scalars(select(Document).where(Document.tenant_id==tenant_id).with_for_update().execution_options(populate_existing=True)).all()}
                 if revisions!=now_revisions:
                     job.status='PENDING';job.claim_token=None;job.lease_until=None
                     retry=True
                 else:
                     for chunk_id,vector in zip(chunk_ids,vectors):
-                        db.execute(update(Chunk).where(Chunk.id==chunk_id,Chunk.tenant_id==tenant_id,Chunk.account_id==account_id)
+                        db.execute(update(Chunk).where(Chunk.id==chunk_id,Chunk.tenant_id==tenant_id)
                             .values(embedding=vector,embedding_space=space))
                     if latest:latest.status='ARCHIVED'
                     candidate.status='PUBLISHED'
@@ -180,7 +191,8 @@ def reply_snapshot(sessions, ident, token):
         config=M.current(db,c.tenant_id)
         if not config or not M.automatic_enabled(db,c.tenant_id):raise P.ProviderError('自动接待已关闭','reception_disabled')
         roles=M.runtime(c.tenant_id,config.value)
-        documents,rag=Q.snapshot(db,c.tenant_id,roles)
+        store_for(db,c.tenant_id,c.account_id)
+        documents,rag=Q.snapshot(db,c.tenant_id,roles,account_id=c.account_id)
         history=db.scalars(select(Message).where(Message.conversation_id==c.id,Message.tenant_id==c.tenant_id,
             Message.id<source.id).order_by(Message.id.desc()).limit(6)).all()
         return {'tenant_id':c.tenant_id,'account_id':c.account_id,'user_id':c.user_id,'conversation_id':c.id,
@@ -201,7 +213,8 @@ def commit_reply(sessions, ident, token, snapshot, text, citations, handoff, tra
         job=owned_job(db,AiGeneration,ident,token)
         latest_customer=db.scalar(select(Message.id).where(Message.conversation_id==c.id,Message.tenant_id==c.tenant_id,
             Message.sender_type=='CUSTOMER').order_by(Message.id.desc()).limit(1).with_for_update())
-        if not user or not user.active or user.tenant_id!=snapshot['tenant_id'] or c.status!='AI_ACTIVE' or c.reception_epoch!=snapshot['epoch'] or thread.active_conversation_id!=c.id or latest_customer!=snapshot['source_id']:
+        store=db.get(ChannelAccount,snapshot['account_id'])
+        if not store or not store.active or store.tenant_id!=snapshot['tenant_id'] or c.account_id!=snapshot['account_id'] or not user or not user.active or user.tenant_id!=snapshot['tenant_id'] or c.status!='AI_ACTIVE' or c.reception_epoch!=snapshot['epoch'] or thread.active_conversation_id!=c.id or latest_customer!=snapshot['source_id']:
             job.status='SUPERSEDED';job.lease_until=None;return None
         config=M.current_locked(db,c.tenant_id);rag=M.current_locked(db,c.tenant_id,'rag')
         enabled=M.current_locked(db,c.tenant_id,'reception')
@@ -209,7 +222,7 @@ def commit_reply(sessions, ident, token, snapshot, text, citations, handoff, tra
             job.status='SUPERSEDED';job.lease_until=None;return None
         valid=(config and config.version==snapshot['config_version'] and (rag.version if rag else 0)==snapshot['rag']['version'])
         for citation in citations:
-            doc=K.document_for(db,c.tenant_id,citation['document_id'],locked=True)
+            doc=K.document_for(db,c.tenant_id,citation['document_id'],locked=True,account_id=c.account_id)
             active=K.active_version(db,doc)
             valid=valid and active is not None and active.id==citation['version_id']
         if not valid and job.attempts<3:

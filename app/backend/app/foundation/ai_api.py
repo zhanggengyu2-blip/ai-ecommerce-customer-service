@@ -1,14 +1,14 @@
 import json
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, UploadFile, Query
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.rate_limit import check_rate_limit
 from app.models import (KnowledgeCategory, Document, DocumentVersion, KnowledgeJob, Conversation, ChatThread,
-                        ConfigVersion, QuestionTrace, QuestionTraceNode, QuestionTracePayload, utcnow)
+                        ConfigVersion, User, QuestionTrace, QuestionTraceNode, QuestionTracePayload, utcnow)
 from . import ai_schemas as S, model_config as C, model_runtime as M, knowledge as K, retrieval as Q, providers as P
-from .security import Identity, staff, fail, store_for
+from .security import Identity, staff, administrator, require_store, require_admin, selected_store_ids, fail, store_for
 from .reception import writing, conversation_for
 from .trace_store import Trace, conversation_usage
 from .views import iso
@@ -22,13 +22,13 @@ def models(identity:Identity=Depends(staff),db:Session=Depends(get_db)):
 
 
 @router.post('/api/admin/settings/models/check')
-def check_model(body:S.ModelCheck,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def check_model(body:S.ModelCheck,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     check_rate_limit('model-check:'+identity.session_id,20,60)
     return C.verify_role(db,identity,body)
 
 
 @router.put('/api/admin/settings/models')
-def save_models(body:S.ModelsSave,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def save_models(body:S.ModelsSave,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     check_rate_limit('model-save:'+identity.session_id,10,60)
     return C.save_models(db,identity,body)
 
@@ -39,7 +39,7 @@ def retrieval(identity:Identity=Depends(staff),db:Session=Depends(get_db)):
 
 
 @router.put('/api/admin/settings/retrieval')
-def save_retrieval(body:S.RetrievalSave,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def save_retrieval(body:S.RetrievalSave,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     return C.save_retrieval(db,identity,body)
 
 
@@ -50,7 +50,7 @@ def reception(identity:Identity=Depends(staff),db:Session=Depends(get_db)):
 
 
 @router.put('/api/admin/settings/reception')
-def set_reception(body:S.EnableReception,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def set_reception(body:S.EnableReception,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     with writing(db,identity):
         M.lock_tenant(db,identity.tenant_id);old=M.current_locked(db,identity.tenant_id,'reception')
         if (old.version if old else 0)!=body.expected_version:fail(409,'CONFIG_CHANGED','接待设置已被修改，请刷新')
@@ -58,7 +58,7 @@ def set_reception(body:S.EnableReception,identity:Identity=Depends(staff),db:Ses
             config=M.current_locked(db,identity.tenant_id)
             if not config:fail(409,'MODELS_REQUIRED','请先完成三个模型的配置')
             roles=M.runtime(identity.tenant_id,config.value)
-            docs,_=Q.snapshot(db,identity.tenant_id,roles)
+            docs=[d for sid in selected_store_ids(db,identity) for d in Q.snapshot(db,identity.tenant_id,roles,account_id=sid)[0]]
             if not any(d['chunks'] for d in docs):fail(409,'KNOWLEDGE_REQUIRED','请先发布至少一篇当前有效、可检索的知识')
         else:
             # Policy and reception state change together. Existing human owners remain.
@@ -79,41 +79,42 @@ def set_reception(body:S.EnableReception,identity:Identity=Depends(staff),db:Ses
     return result
 
 
-def category_view(db,row):
+def category_view(db,row,identity):
     return {'id':row.id,'name':row.name,'description':row.description,'revision':row.revision,
         'document_count':db.scalar(select(func.count()).select_from(Document).where(Document.category_id==row.id,
-            Document.tenant_id==row.tenant_id))}
+            Document.tenant_id==row.tenant_id,or_(Document.account_id.in_(selected_store_ids(db,identity)),
+                and_(Document.scope=='TENANT',Document.account_id.is_(None))))) }
 
 
 @router.get('/api/admin/knowledge-categories')
 def categories(identity:Identity=Depends(staff),db:Session=Depends(get_db)):
-    return {'items':[category_view(db,c) for c in db.scalars(select(KnowledgeCategory).where(
+    return {'items':[category_view(db,c,identity) for c in db.scalars(select(KnowledgeCategory).where(
         KnowledgeCategory.tenant_id==identity.tenant_id).order_by(KnowledgeCategory.id)).all()]}
 
 
 @router.post('/api/admin/knowledge-categories')
-def create_category(body:S.CategoryInput,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def create_category(body:S.CategoryInput,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     with writing(db,identity):
         M.lock_tenant(db,identity.tenant_id)
         row=KnowledgeCategory(tenant_id=identity.tenant_id,name=body.name,description=body.description,
             created_by_user_id=identity.user_id,updated_by_user_id=identity.user_id)
-        db.add(row);db.flush();result=category_view(db,row)
+        db.add(row);db.flush();result=category_view(db,row,identity)
     return result
 
 
 @router.patch('/api/admin/knowledge-categories/{ident}')
-def edit_category(ident:int,body:S.CategoryEdit,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def edit_category(ident:int,body:S.CategoryEdit,identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     with writing(db,identity):
         M.lock_tenant(db,identity.tenant_id);row=K.category_for(db,identity.tenant_id,ident,locked=True)
         if row.revision!=body.expected_revision:fail(409,'CATEGORY_CHANGED','知识库已被修改，请刷新')
         row.name,row.description=body.name,body.description;row.revision+=1
         row.updated_by_user_id=identity.user_id
-        result=category_view(db,row)
+        result=category_view(db,row,identity)
     return result
 
 
 @router.delete('/api/admin/knowledge-categories/{ident}')
-def remove_category(ident:int,expected_revision:int=Query(ge=1),identity:Identity=Depends(staff),db:Session=Depends(get_db)):
+def remove_category(ident:int,expected_revision:int=Query(ge=1),identity:Identity=Depends(administrator),db:Session=Depends(get_db)):
     with writing(db,identity):
         M.lock_tenant(db,identity.tenant_id);row=K.category_for(db,identity.tenant_id,ident,locked=True)
         if row.revision!=expected_revision:fail(409,'CATEGORY_CHANGED','知识库已被修改，请刷新')
@@ -124,9 +125,11 @@ def remove_category(ident:int,expected_revision:int=Query(ge=1),identity:Identit
 
 
 @router.get('/api/admin/documents')
-def documents(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),keyword:str='',category_id:int|None=None,
+def documents(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),keyword:str='',category_id:int|None=None,store_id:int|None=None,
               identity:Identity=Depends(staff),db:Session=Depends(get_db)):
-    where=[Document.tenant_id==identity.tenant_id,Document.account_id==store_for(db,identity.tenant_id).id]
+    where=[Document.tenant_id==identity.tenant_id,or_(
+        Document.account_id.in_(selected_store_ids(db,identity,store_id)),
+        and_(Document.scope=='TENANT',Document.account_id.is_(None)))]
     if keyword.strip():where.append(Document.title.contains(keyword.strip(),autoescape=True))
     if category_id:
         K.category_for(db,identity.tenant_id,category_id);where.append(Document.category_id==category_id)
@@ -138,7 +141,7 @@ def documents(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),keyword
 
 @router.get('/api/admin/documents/{ident}')
 def document(ident:int,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
-    return K.document_view(db,K.document_for(db,identity.tenant_id,ident),detail=True)
+    return K.document_view(db,K.document_for(db,identity.tenant_id,ident,identity=identity),detail=True)
 
 
 @router.post('/api/admin/knowledge/upload-text')
@@ -166,7 +169,7 @@ def publish(body:S.PublishInput,identity:Identity=Depends(staff),db:Session=Depe
 @router.patch('/api/admin/documents/{ident}')
 def toggle_document(ident:int,body:S.DocumentToggle,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
     with writing(db,identity):
-        M.lock_tenant(db,identity.tenant_id);doc=K.document_for(db,identity.tenant_id,ident,locked=True)
+        M.lock_tenant(db,identity.tenant_id);doc=K.document_for(db,identity.tenant_id,ident,locked=True,identity=identity,write=True)
         if doc.revision!=body.expected_revision:fail(409,'DOCUMENT_CHANGED','知识已被修改，请刷新')
         doc.is_active=body.enabled;doc.revision+=1;doc.updated_at=utcnow();doc.updated_by_user_id=identity.user_id
         result=K.document_view(db,doc)
@@ -182,6 +185,10 @@ def restore(ident:int,body:S.Restore,identity:Identity=Depends(staff),db:Session
 def operation(ident:str,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
     job=db.scalar(select(KnowledgeJob).where(KnowledgeJob.id==ident,KnowledgeJob.tenant_id==identity.tenant_id))
     if not job:fail(404,'JOB_NOT_FOUND','处理记录不存在')
+    if job.document_version_id:
+        version=db.get(DocumentVersion,job.document_version_id)
+        K.document_for(db,identity.tenant_id,version.document_id,identity=identity)
+    else:require_admin(db,identity)
     return C.job_view(job)
 
 
@@ -192,8 +199,9 @@ def recall(body:S.Recall,identity:Identity=Depends(staff),db:Session=Depends(get
     if not config:fail(409,'MODELS_REQUIRED','请先配置模型')
     roles=M.runtime(identity.tenant_id,config.value)
     if body.category_id:K.category_for(db,identity.tenant_id,body.category_id)
-    documents,rag=Q.snapshot(db,identity.tenant_id,roles,body.category_id)
-    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=store_for(db,identity.tenant_id).id,
+    account_id=require_store(db,identity,body.store_id).id
+    documents,rag=Q.snapshot(db,identity.tenant_id,roles,body.category_id,account_id=account_id)
+    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=account_id,
         user_id=identity.user_id,kind='recall_test',query=body.query,config_versions={'model':config.version,'rag':rag['version']},
         secrets=[r['api_key'] for r in roles.values()])
     try:
@@ -213,9 +221,12 @@ def usage(ident:int,identity:Identity=Depends(staff),db:Session=Depends(get_db))
 
 
 @router.get('/api/admin/traces')
-def traces(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),kind:str='',conversation_id:int|None=None,
+def traces(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),kind:str='',conversation_id:int|None=None,store_id:int|None=None,
            identity:Identity=Depends(staff),db:Session=Depends(get_db)):
-    where=[QuestionTrace.tenant_id==identity.tenant_id,QuestionTrace.account_id==store_for(db,identity.tenant_id).id]
+    user=require_admin(db,identity) if db.get(User,identity.user_id).is_admin else None
+    scope=QuestionTrace.account_id.in_(selected_store_ids(db,identity,store_id))
+    if user and store_id is None:scope=or_(scope,QuestionTrace.account_id.is_(None))
+    where=[QuestionTrace.tenant_id==identity.tenant_id,scope]
     if kind:where.append(QuestionTrace.kind==kind)
     if conversation_id is not None:where.append(QuestionTrace.conversation_id==conversation_id)
     total=db.scalar(select(func.count()).select_from(QuestionTrace).where(*where))
@@ -225,14 +236,15 @@ def traces(page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),kind:str='
 
 def trace_view(t):
     return {k:getattr(t,k) for k in ('trace_id','kind','conversation_id','query','route','status','outcome',
-        'model','handoff','fallback','capture_complete','final_reply','error','config_versions')}|{'started_at':iso(t.started_at),'latency_ms':t.latency_ms}
+        'account_id','model','handoff','fallback','capture_complete','final_reply','error','config_versions')}|{'started_at':iso(t.started_at),'latency_ms':t.latency_ms}
 
 
 @router.get('/api/admin/traces/{ident}')
 def trace_detail(ident:str,identity:Identity=Depends(staff),db:Session=Depends(get_db)):
-    row=db.scalar(select(QuestionTrace).where(QuestionTrace.trace_id==ident,QuestionTrace.tenant_id==identity.tenant_id,
-        QuestionTrace.account_id==store_for(db,identity.tenant_id).id))
+    row=db.scalar(select(QuestionTrace).where(QuestionTrace.trace_id==ident,QuestionTrace.tenant_id==identity.tenant_id))
     if not row:fail(404,'TRACE_NOT_FOUND','调用记录不存在')
+    if row.account_id is None:require_admin(db,identity)
+    else:require_store(db,identity,row.account_id)
     nodes=db.scalars(select(QuestionTraceNode).where(QuestionTraceNode.trace_id==ident).order_by(QuestionTraceNode.sequence)).all()
     result=[]
     for node in nodes:

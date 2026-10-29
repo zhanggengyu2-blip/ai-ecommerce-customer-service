@@ -25,6 +25,7 @@ class Document(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenant.id"), index=True)
     account_id: Mapped[int | None] = mapped_column(ForeignKey('channel_account.id'), nullable=True, index=True)
     platform_code: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    scope: Mapped[str] = mapped_column(String(16), default='STORE', server_default='STORE')
     title: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     current_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

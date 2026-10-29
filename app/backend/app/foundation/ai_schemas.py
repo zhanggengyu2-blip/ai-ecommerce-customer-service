@@ -83,6 +83,8 @@ class PreviewInput(Input):
 
 
 class PublishInput(PreviewInput):
+    store_id: int | None = Field(default=None, gt=0, strict=True)
+    scope: Literal['STORE','TENANT'] = 'STORE'
     document_id: int | None = Field(default=None,gt=0,strict=True)
     expected_revision: int = Field(default=0,ge=0,strict=True)
     category_id: int = Field(gt=0,strict=True)
@@ -116,6 +118,7 @@ class Restore(Input):
 
 
 class Recall(Input):
+    store_id: int | None = Field(default=None, gt=0, strict=True)
     query: str = Field(min_length=1,max_length=2000)
     category_id: int | None = Field(default=None,gt=0,strict=True)
 

@@ -43,7 +43,7 @@ def job_view(job):
 def verify_role(db, identity, body):
     old=M.current(db,identity.tenant_id)
     role=resolve_role(identity.tenant_id,body.role,body.config,(old.value if old else {}).get(body.role))
-    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=store_for(db,identity.tenant_id).id,
+    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=None,
                 user_id=identity.user_id,kind='config_check',query='检查'+body.role+'模型配置',secrets=[role['api_key']])
     try:
         P.check(body.role,role,trace)
@@ -58,7 +58,7 @@ def save_models(db, identity, body):
     old=M.current(db,identity.tenant_id);old_value=old.value if old else {}
     if (old.version if old else 0)!=body.expected_version:fail(409,'CONFIG_CHANGED','模型配置已被修改，请刷新')
     roles={name:resolve_role(identity.tenant_id,name,getattr(body,name),old_value.get(name)) for name in M.ROLES}
-    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=store_for(db,identity.tenant_id).id,
+    trace=Trace(db.get_bind(),tenant_id=identity.tenant_id,account_id=None,
                 user_id=identity.user_id,kind='config_check',query='保存并校验店铺模型配置',secrets=[r['api_key'] for r in roles.values()])
     try:
         for name,role in roles.items():
