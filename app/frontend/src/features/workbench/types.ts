@@ -63,7 +63,7 @@ export interface TicketInput {
 }
 
 export interface WorkbenchConversation {
-  storeId?:number; storeName?:string; platformCode?:string; latestMessage?:string;
+  threadRevision?:number; storeId?:number; storeName?:string; platformCode?:string; latestMessage?:string;
   id: number;
   customerId: number;
   customer: string;

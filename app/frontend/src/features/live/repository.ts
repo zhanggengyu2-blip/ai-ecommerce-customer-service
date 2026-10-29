@@ -24,7 +24,7 @@ export function createLiveRepository(): WorkbenchRepository {
     history.forEach(h => receptions.set(h.id, h));
     const context=await api<{orders:ServiceOrder[]}>(`/api/agent/conversations/${c.id}/context`);
     const row: WorkbenchConversation = { id: c.id, customerId: c.user_id, customer: c.customer_name,
-      storeId:c.store_id, storeName:c.store_name, platformCode:c.platform_code, latestMessage:c.latest_message,
+      threadRevision:c.thread_revision, storeId:c.store_id, storeName:c.store_name, platformCode:c.platform_code, latestMessage:c.latest_message,
       avatar: c.customer_name[0] || '客', tone: 'blue', status: c.status,
       agentId: c.current_agent_id, agent: c.agent_name, lastMessageAt: c.last_message_at,
       waitingSince: c.handoff_requested_at || undefined, unread: false,

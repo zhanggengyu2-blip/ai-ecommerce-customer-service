@@ -60,7 +60,7 @@ def ticket_view(db,t,detail=False):
     if detail:
         result['notes']=[{'id':n.id,'actor_id':n.actor_id,'status':n.status,'content':n.content,'created_at':iso(n.created_at)}
             for n in db.scalars(select(TicketNote).where(TicketNote.ticket_id==t.id).order_by(TicketNote.id)).all()]
-        result['order']=O.order_view(db,db.get(ServiceOrder,t.order_id)) if t.order_id else None
+        result['order']=O.order_view(db,O.adapter.get_order(db,t.tenant_id,t.account_id,t.order_id)) if t.order_id else None
     return result
 
 
@@ -88,14 +88,13 @@ def assist_snapshot(db,c):
     source=db.scalar(select(Message).where(Message.conversation_id==c.id,Message.tenant_id==c.tenant_id,
         Message.sender_type=='CUSTOMER').order_by(Message.id.desc()).limit(1))
     text=source.content if source else ''
-    ticket_type='OTHER';order=None
-    for o in orders:
-        if o['delayed']:ticket_type='SHIPMENT_DELAYED';order=o;break
-        if o['shipment_status']=='EXCEPTION':ticket_type='LOGISTICS_EXCEPTION';order=o;break
-    if ticket_type=='OTHER':
-        if '退款' in text:ticket_type='REFUND_ISSUE'
-        elif any(t in text for t in ['破损','质量','商品问题']):ticket_type='PRODUCT_ISSUE'
-    if order is None and len(orders)==1:order=orders[0]
+    referenced=[o for o in orders if o['external_order_id'] in text]
+    order=referenced[0] if len(referenced)==1 else orders[0] if len(orders)==1 else None
+    ticket_type='OTHER'
+    if order and order['delayed']:ticket_type='SHIPMENT_DELAYED'
+    elif order and order['shipment_status']=='EXCEPTION':ticket_type='LOGISTICS_EXCEPTION'
+    elif '退款' in text:ticket_type='REFUND_ISSUE'
+    elif any(t in text for t in ['破损','质量','商品问题']):ticket_type='PRODUCT_ISSUE'
     # This is an explicit rule demo, with effective published sources, not a fabricated LLM call.
     sources=[]
     for doc,version,category in K.active_documents(db,c.tenant_id,account_id=c.account_id):
@@ -103,8 +102,8 @@ def assist_snapshot(db,c):
         sources.append({'document_id':doc.id,'document_title':doc.title,'version_id':version.id,
             'version':version.version,'content':version.content[:600]})
     summary=('模拟订单 '+order['external_order_id']+'：'+('已超过约定发货时间，尚未发货。' if order['delayed']
-        else '物流轨迹异常，需要人工核实。' if order['shipment_status']=='EXCEPTION' else '当前状态 '+order['status']+'。')) if order else '请由客服核实客户诉求及订单。'
-    recommendation=summary+('建议客服确认后创建'+LABELS[ticket_type]+'工单。' if ticket_type!='OTHER' else '可按实际诉求创建售后工单。')
+        else '物流轨迹异常，需要人工核实。' if order['shipment_status']=='EXCEPTION' else '当前状态 '+order['status']+'。')) if order else '客户有多笔关联订单，请先核实本次咨询的订单。' if len(orders)>1 else '请由客服核实客户诉求及订单。'
+    recommendation=('建议客服确认后创建'+LABELS[ticket_type]+'工单。' if ticket_type!='OTHER' else '可按实际诉求创建售后工单。')
     return {'mode':'RULE_DEMO','data_source':'MOCK' if orders else 'NO_ORDER_SOURCE','summary':summary,
         'recommendation':recommendation,'knowledge_sources':sources[:5],
         'draft':{'conversation_id':c.id,'order_id':order['id'] if order else None,

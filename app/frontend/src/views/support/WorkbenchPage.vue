@@ -48,9 +48,10 @@ const timeline = computed(() => {
 const imageOpen = ref(false), imageUrl = ref('');
 const emojiOpen = ref(false), fileInput = ref<HTMLInputElement | null>(null);
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const scopedContacts=computed(()=>contacts.value.filter(c=>matchesScope(c,platformFilter.value,storeFilter.value)));
 const tabs = computed(() => [
   { id: 'all', label: '全部' }, { id: 'online', label: '在线' },
-  { id: 'waiting', label: '等待接入', count: contacts.value.filter(c => c.status === 'WAITING_USER').length },
+  { id: 'waiting', label: '等待接入', count: scopedContacts.value.filter(c => c.status === 'WAITING_USER').length },
   { id: 'closed', label: '已完结' },
 ]);
 const filtered = computed(() => contacts.value.filter(c => {
@@ -151,7 +152,7 @@ function addEmoji(emoji: string) { if (composer.value) { composer.value.text += 
             <button v-if="current && current.orders.length > 1" class="wb-expand-orders" @click="ordersExpanded = !ordersExpanded">{{ ordersExpanded ? '收起其他订单' : `查看另外 ${current.orders.length - 1} 笔订单` }}<Icon :name="ordersExpanded ? 'ArrowDown' : 'ArrowRight'" /></button>
             <div v-if="!current?.orders.length" class="wb-related-empty"><Icon name="ShoppingBag" /><p>{{ current ? '暂无关联订单' : '选择会话后查看订单' }}</p><small v-if="current">核实订单后，再记录售后诉求</small></div>
           </section>
-          <LiveServicePanel v-if="!capabilities.assist && current" :key="current.id" :conversation-id="current.id" :store-id="current.storeId||0" @changed="refresh"/><section v-if="capabilities.assist" class="wb-related-section wb-ticket-section"><div class="wb-related-title"><h2>客服工单 <span v-if="current?.tickets.length" class="wb-count-neutral">{{ current.tickets.length }}</span></h2><button v-if="capabilities.tickets" class="wb-text-button" :disabled="!current?.orders.length" @click="newTicket"><Icon name="Plus" />新增</button></div>
+          <LiveServicePanel v-if="!capabilities.assist && current" :key="current.id" :conversation-id="current.id" :store-id="current.storeId||0" :conversation-revision="current.threadRevision" @changed="refresh"/><section v-if="capabilities.assist" class="wb-related-section wb-ticket-section"><div class="wb-related-title"><h2>客服工单 <span v-if="current?.tickets.length" class="wb-count-neutral">{{ current.tickets.length }}</span></h2><button v-if="capabilities.tickets" class="wb-text-button" :disabled="!current?.orders.length" @click="newTicket"><Icon name="Plus" />新增</button></div>
             <article v-for="ticket in current?.tickets || []" :key="ticket.id" class="wb-ticket-card"><div class="wb-ticket-card-head"><strong>{{ ticket.number }}</strong><span class="wb-status" :class="ticket.completion === 'DONE' ? 'closed' : 'waiting'">{{ ticket.completion === 'DONE' ? '已完成' : '待完成' }}</span></div><div class="wb-ticket-tags"><span v-for="type in ticket.types" :key="type">{{ ticketTypeLabels[type] }}</span></div><p>{{ ticket.description }}</p><div class="wb-ticket-card-foot"><small>{{ ticket.source === 'AI' ? 'AI 创建' : '客服创建' }} · {{ timeOf(ticket.createdAt) }}</small><button class="wb-text-button" @click="openTicket(ticket)">查看详情<Icon name="ArrowRight" /></button></div></article>
             <div v-if="!current?.tickets.length" class="wb-related-empty wb-empty-tickets"><Icon name="Document" /><p>暂无客服工单</p><small>{{ !capabilities.tickets ? '工单功能暂未开放' : current?.orders.length ? '需要跟进的售后诉求可以记录在这里' : '关联订单后即可新增工单' }}</small></div>
           </section>

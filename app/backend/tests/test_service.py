@@ -115,3 +115,84 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(r.json()['order_id'])
         self.client.patch(f"/api/admin/stores/{self.a['account_id']}",headers=self.auth,json={'active':False})
         self.assertEqual(self.client.get(f"/api/agent/tickets/{r.json()['id']}",headers=self.auth).status_code,404)
+
+    def test_multiple_orders_require_explicit_order_selection(self):
+        from datetime import timedelta
+        demo=self.demo();c=demo['conversations'][0]
+        with self.sessions.begin() as db:
+            existing=db.scalar(select(ServiceOrder).where(ServiceOrder.conversation_id==c))
+            db.add(ServiceOrder(tenant_id=existing.tenant_id,account_id=existing.account_id,customer_id=existing.customer_id,
+                external_order_id='second-normal-order',status='PENDING_SHIPMENT',shipment_status='NOT_SHIPPED',
+                product_name='另一笔模拟订单',amount='99.00',promised_ship_at=utcnow()+timedelta(days=1)))
+        suggestion=self.suggested(c)
+        self.assertIsNone(suggestion['draft']['order_id']);self.assertIn('多笔关联订单',suggestion['summary'])
+
+from app.models import ExceptionEvent, IntegrationCredential
+
+class EventTests(unittest.TestCase):
+    setUp=F.FoundationTests.setUp
+    tearDown=F.FoundationTests.tearDown
+    login=F.FoundationTests.login
+    guest=F.FoundationTests.guest
+    online=F.FoundationTests.online
+    send=F.FoundationTests.send
+    claim=F.FoundationTests.claim
+    cleanup_mysql=F.FoundationTests.cleanup_mysql
+    restricted=multi.MultichannelTests.restricted
+    demo=ServiceTests.demo
+    suggested=ServiceTests.suggested
+    create=ServiceTests.create
+
+    def key(self,stores,ack=False,auth=None):
+        r=self.client.post('/api/admin/integration-credentials',headers=auth or self.auth,json={'name':'Coo test','store_ids':stores,'can_ack':ack})
+        self.assertEqual(r.status_code,200,r.text)
+        return r.json(),{'Authorization':'Bearer '+r.json()['access_token']}
+
+    def test_atomic_event_deduplication_and_sensitive_data_minimization(self):
+        demo=self.demo();c=demo['conversations'][0];t=self.create(c,description='客户手机号 13800000000 地址秘密街道，完整聊天内容').json()
+        again=self.create(c,description='客户手机号 13800000000 地址秘密街道，完整聊天内容').json();self.assertEqual(t['id'],again['id'])
+        events=self.client.get('/api/agent/exception-events',headers=self.auth)
+        self.assertEqual(events.json()['total'],1)
+        for word in ['13800000000','秘密街道','完整聊天内容','description','payload']:self.assertNotIn(word,events.text)
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(ExceptionEvent)),1)
+            self.assertEqual(db.scalar(select(ExceptionEvent.ticket_id)),t['id'])
+        # Force event creation failure: no ticket can commit without its event.
+        from unittest.mock import patch
+        before=self.client.get('/api/agent/tickets',headers=self.auth).json()['total']
+        with patch('app.foundation.ticket_hooks.created',side_effect=RuntimeError('outbox unavailable')):
+            with self.assertRaises(RuntimeError):self.create(demo['conversations'][1],key='rollback-ticket')
+        self.assertEqual(self.client.get('/api/agent/tickets',headers=self.auth).json()['total'],before)
+
+    def test_dedicated_scoped_credentials_pagination_ack_and_revocation(self):
+        demo=self.demo();a,b=demo['stores'];ta=self.create(demo['conversations'][0]).json();tb=self.create(demo['conversations'][1],key='event-ticket-b').json()
+        key,auth=self.key([a],True)
+        self.assertEqual(self.client.get('/api/integrations/coo/events',headers=self.auth).status_code,401)
+        self.assertEqual(self.client.get('/api/agent/tickets',headers=auth).status_code,401)
+        response=self.client.get('/api/integrations/coo/events?limit=1',headers=auth)
+        self.assertEqual(response.status_code,200,response.text);page=response.json()
+        self.assertEqual(len(page['items']),1);event=page['items'][0];self.assertEqual(event['store_id'],a)
+        self.assertEqual(self.client.get(f"/api/integrations/coo/events?after_sequence={page['next_sequence']}",headers=auth).json()['items'],[])
+        ack=self.client.post(f"/api/integrations/coo/events/{event['event_id']}/ack",headers=auth)
+        self.assertEqual(ack.status_code,200,ack.text);self.assertEqual(ack.json()['status'],'ACKNOWLEDGED')
+        self.assertEqual(self.client.post(f"/api/integrations/coo/events/{event['event_id']}/ack",headers=auth).json()['acknowledged_at'],ack.json()['acknowledged_at'])
+        all_events=self.client.get('/api/agent/exception-events',headers=self.auth).json()['items']
+        foreign=next(e for e in all_events if e['store_id']==b)
+        self.assertEqual(self.client.post(f"/api/integrations/coo/events/{foreign['event_id']}/ack",headers=auth).status_code,404)
+        listed=self.client.get('/api/admin/integration-credentials',headers=self.auth);self.assertNotIn(key['access_token'],listed.text)
+        with self.sessions() as db:self.assertNotEqual(db.get(IntegrationCredential,key['id']).key_hash,key['access_token'])
+        self.client.delete(f"/api/admin/integration-credentials/{key['id']}",headers=self.auth)
+        self.assertEqual(self.client.get('/api/integrations/coo/events',headers=auth).status_code,401)
+
+    def test_customer_and_restricted_staff_cannot_export_enterprise_events(self):
+        demo=self.demo();a,b=demo['stores'];self.create(demo['conversations'][0]);self.create(demo['conversations'][1],key='event-ticket-b')
+        uid,staff=self.restricted([a]);customer,_,_=self.guest()
+        self.assertEqual(self.client.get('/api/agent/exception-events',headers=customer).status_code,403)
+        self.assertEqual(self.client.get('/api/integrations/coo/events',headers=customer).status_code,401)
+        self.assertEqual(self.client.get('/api/agent/exception-events',headers=staff).json()['total'],1)
+        self.assertEqual(self.client.post('/api/admin/integration-credentials',headers=staff,json={'name':'hack','store_ids':[a]}).status_code,403)
+        key,auth=self.key([a])
+        event=self.client.get('/api/integrations/coo/events',headers=auth).json()['items'][0]
+        self.assertEqual(self.client.post(f"/api/integrations/coo/events/{event['event_id']}/ack",headers=auth).status_code,403)
+        self.client.patch(f'/api/admin/stores/{a}',headers=self.auth,json={'active':False})
+        self.assertEqual(self.client.get('/api/integrations/coo/events',headers=auth).json()['items'],[])

@@ -28,7 +28,7 @@ adapter=MockOrderAdapter()
 
 def for_conversation(db,c):
     return db.scalars(select(ServiceOrder).where(ServiceOrder.tenant_id==c.tenant_id,ServiceOrder.account_id==c.account_id,
-        or_(ServiceOrder.conversation_id==c.id,ServiceOrder.customer_id==c.user_id)).order_by(ServiceOrder.id)).all()
+        ServiceOrder.customer_id==c.user_id).order_by(ServiceOrder.id)).all()
 
 def order_view(db,row):
     status=adapter.get_order_status(db,row.tenant_id,row.account_id,row.id)

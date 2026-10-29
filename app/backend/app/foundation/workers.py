@@ -264,7 +264,7 @@ def run_reply(sessions, ident, token):
             fact=snapshot['orders'][0]
             results=Q.retrieve(route.query,snapshot['documents'],snapshot['roles'],trace,snapshot['rag'],route.document_ids)
             citations=results
-            text='【模拟订单】'+fact['external_order_id']+'：'+('已超过约定发货时间，尚未发货。建议客服核实并确认创建发货延迟工单。' if fact['delayed'] else '物流轨迹异常，建议客服核实并确认创建物流异常工单。' if fact['shipment_status']=='EXCEPTION' else '当前状态为 '+fact['status']+'，物流状态为 '+fact['shipment_status']+'。')
+            text='【模拟订单】'+fact['external_order_id']+'：'+('已超过约定发货时间，尚未发货。建议客服核实并确认创建发货延迟工单。' if fact['delayed'] else '物流轨迹异常，建议客服核实并确认创建物流异常工单。' if fact['shipment_status']=='EXCEPTION' else '当前状态为 '+{'PENDING_SHIPMENT':'待发货','SHIPPED':'已发货'}.get(fact['status'],fact['status'])+'，物流状态为 '+{'NOT_SHIPPED':'尚未发货','IN_TRANSIT':'运输中','EXCEPTION':'物流异常'}.get(fact['shipment_status'],fact['shipment_status'])+'。')
             handoff=fact['delayed'] or fact['shipment_status']=='EXCEPTION'
             with trace.step('order.query','按当前会话店铺查询模拟订单事实') as node:node['output']={'store_id':snapshot['account_id'],'order':fact}
         elif action=='KNOWLEDGE':
@@ -299,7 +299,7 @@ def run_reply(sessions, ident, token):
         result=commit_reply(sessions,ident,token,snapshot,text,citations,handoff,trace.id if trace else None,error)
         if trace:trace.finish(status='SUPERSEDED' if result is None else 'FAILED' if error else 'SUCCESS',
             outcome='SUPERSEDED' if result is None else 'HANDOFF' if handoff else 'ANSWERED',
-            route='KNOWLEDGE' if citations else 'HUMAN' if handoff else 'CLARIFY',model=snapshot.get('roles',{}).get('dialogue',{}).get('model_id',''),
+            route='ORDER' if snapshot.get('orders') and any(w in snapshot.get('query','') for w in ['订单','发货','物流','包裹']) else 'KNOWLEDGE' if citations else 'HUMAN' if handoff else 'CLARIFY',model=snapshot.get('roles',{}).get('dialogue',{}).get('model_id',''),
             reply_message_id=result,final_reply=text if result else '',handoff=handoff and result is not None,
             fallback=bool(error),error=error,used_context=bool(snapshot.get('history')),
             context_sources={'current_reception_message_count':len(snapshot.get('history',[])),'knowledge':citations,'orders':snapshot.get('orders',[])})

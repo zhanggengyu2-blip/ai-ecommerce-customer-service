@@ -20,7 +20,8 @@ Size = Query(25, ge=1, le=100)
 
 @router.get('/health')
 def health():
-    return {'status': 'ok', 'mode': 'foundation', 'taobao_messages': False, 'taobao_orders': False}
+    return {'status': 'ok', 'mode': 'foundation', 'version': '2.0', 'taobao_messages': False, 'taobao_orders': False,
+            'multichannel_simulation': True, 'mock_orders': True, 'tickets': True, 'coo_event_api': True}
 
 
 @router.post('/api/auth/login')
@@ -84,7 +85,7 @@ def store(store_id: int | None = None, identity: Identity = Depends(staff), db: 
             'capabilities': {'taobao_messages': False, 'taobao_orders': False,
                              'automatic_reception': True, 'reception_enabled':automatic_enabled(db,identity.tenant_id),
                              'knowledge':True, 'reply_assist': False,
-                             'attachments': False, 'tickets': False}}
+                             'attachments': False, 'tickets': True, 'mock_orders': True, 'coo_event_api': True}}
 
 
 @router.get('/api/admin/users/page')
@@ -320,3 +321,5 @@ router.include_router(channel_router)
 router.include_router(tickets_router)
 from .demo import router as demo_router
 router.include_router(demo_router)
+from .events import router as events_router
+router.include_router(events_router)

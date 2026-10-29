@@ -117,3 +117,31 @@ class MultistoreAiTests(unittest.TestCase):
         self.answer_hook=lambda:self.client.patch(f'/api/admin/stores/{second}',headers=self.auth,json={'active':False})
         W.run_once(self.sessions)
         with self.sessions() as db:self.assertEqual(db.scalar(select(func.count()).select_from(Message).where(Message.sender_type=='AI')),0)
+
+    def test_automatic_reception_uses_scoped_mock_order_facts_and_published_sources(self):
+        from app.models import ServiceOrder,Document
+        from datetime import timedelta
+        self.configure()
+        seed=self.client.post('/api/admin/demo/multichannel',headers=self.auth,json={}).json()
+        sid=seed['stores'][0]
+        with self.sessions() as db:
+            doc=db.scalar(select(Document).where(Document.account_id==sid))
+            category=doc.category_id;document=doc.id
+        self.finish_publish(self.publish(category,document=document,store_id=sid,text='发货延迟需客服核实并确认创建售后工单。'))
+        enabled=self.client.put('/api/admin/settings/reception',headers=self.auth,json={'enabled':True,'expected_version':0})
+        self.assertEqual(enabled.status_code,200,enabled.text)
+        with self.sessions.begin() as db:
+            db.add(ServiceOrder(tenant_id=self.a['tenant_id'],account_id=sid,external_order_id='ai-order',
+                status='PENDING_SHIPMENT',shipment_status='NOT_SHIPPED',product_name='模拟商品',amount='129.00',
+                promised_ship_at=__import__('app.models',fromlist=['utcnow']).utcnow()-timedelta(days=1)))
+        incoming=self.client.post(f'/api/agent/stores/{sid}/simulate-message',headers=self.auth,json={'payload':{
+            'msg_id':'ai-order-message','buyer_id':'ai-buyer','session_id':'ai-session','text':'订单为什么迟迟没发货？','order_no':'ai-order'}})
+        self.assertEqual(incoming.status_code,200,incoming.text);cid=incoming.json()['conversation_id']
+        self.assertTrue(W.run_once(self.sessions))
+        messages=self.client.get(f'/api/agent/conversations/{cid}/messages',headers=self.auth).json()['items']
+        self.assertEqual(messages[-1]['sender_type'],'AI');self.assertIn('已超过约定发货时间',messages[-1]['content'])
+        self.assertEqual(messages[-1]['citations'][0]['document_id'],document)
+        with self.sessions() as db:
+            trace=db.scalar(select(QuestionTrace).where(QuestionTrace.trace_id==messages[-1]['trace_id']))
+            self.assertEqual(trace.account_id,sid);self.assertEqual(trace.route,'ORDER')
+            self.assertEqual(trace.context_sources['orders'][0]['external_order_id'],'ai-order')

@@ -16,7 +16,7 @@ def user_view(user):
 
 def conversation_view(db, c):
     store = db.get(ChannelAccount, c.account_id)
-    latest = db.scalar(select(Message).where(Message.conversation_id == c.id).order_by(Message.id.desc()).limit(1))
+    latest = db.scalar(select(Message).where(Message.conversation_id == c.id, Message.tenant_id == c.tenant_id, Message.thread_id == c.thread_id).order_by(Message.id.desc()).limit(1))
     person = db.get(User, c.user_id)
     agent = db.get(User, c.current_agent_id) if c.current_agent_id else None
     return {'id': c.id, 'thread_id': c.thread_id, 'user_id': c.user_id,

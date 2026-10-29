@@ -12,7 +12,7 @@ else:
     from app.api.router import router
 
 setup_logging()
-app = FastAPI(title="电商智能客服系统", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="电商智能客服系统", version="2.0.0" if settings().foundation_enabled else "0.1.0", lifespan=lifespan)
 if settings().foundation_enabled:
     from app.foundation.errors import configure_errors
     configure_errors(app)
