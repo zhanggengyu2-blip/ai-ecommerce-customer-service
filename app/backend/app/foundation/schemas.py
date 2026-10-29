@@ -23,6 +23,7 @@ class Presence(Input):
 
 
 class StaffCreate(Input):
+    store_ids: list[int] | None = Field(default=None, max_length=100)
     username: str = Field(min_length=3, max_length=128, pattern=r'^[A-Za-z0-9_@.\-]+$')
     display_name: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=12, max_length=128)

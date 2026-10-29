@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password
 from app.core.rate_limit import check_rate_limit
-from app.models import User, Tenant, ChannelAccount, Conversation, ChatThread, Message, utcnow
+from app.models import User, Tenant, ChannelAccount, StaffAccountAccess, Conversation, ChatThread, Message, utcnow
 from . import schemas as S, reception as R
-from .security import Identity, staff, customer, principal, validate, fail, issue, store_for, login_session
+from .security import Identity, staff, customer, principal, validate, fail, issue, store_for, login_session, require_store, selected_store_ids, administrator
 from .views import conversation_view, message_view, user_view, iso
 
 router = APIRouter()
@@ -37,7 +37,8 @@ def login(body: S.Login, request: Request, db: Session = Depends(get_db)):
                          .execution_options(populate_existing=True))
         if not user.active:
             fail(401, 'INVALID_CREDENTIALS', '账号或密码不正确')
-        store_for(db, user.tenant_id)
+        if not db.get(Tenant, user.tenant_id).active:
+            fail(403, "TENANT_UNAVAILABLE", "企业已停用")
         login_session(db, user)
         result = {'access_token': issue(user), 'role': user.role, 'user': user_view(user)}
     return result
@@ -72,8 +73,11 @@ def heartbeat(identity: Identity = Depends(staff), db: Session = Depends(get_db)
 
 
 @router.get('/api/admin/store')
-def store(identity: Identity = Depends(staff), db: Session = Depends(get_db)):
-    row = store_for(db, identity.tenant_id)
+def store(store_id: int | None = None, identity: Identity = Depends(staff), db: Session = Depends(get_db)):
+    ids = selected_store_ids(db, identity, store_id)
+    if not ids:
+        return {'id': None, 'name': '统一客服中心', 'entry_code': '', 'capabilities': {}}
+    row = require_store(db, identity, store_id or ids[0])
     from .model_runtime import automatic_enabled
     return {'id': row.id, 'name': row.name, 'entry_code': row.entry_code,
             'platform_code': row.platform_code, 'connection_status': 'NOT_CONNECTED',
@@ -85,7 +89,7 @@ def store(identity: Identity = Depends(staff), db: Session = Depends(get_db)):
 
 @router.get('/api/admin/users/page')
 def users(page: int = Page, page_size: int = Size, keyword: str = '',
-          identity: Identity = Depends(staff), db: Session = Depends(get_db)):
+          identity: Identity = Depends(administrator), db: Session = Depends(get_db)):
     where = [User.tenant_id == identity.tenant_id, User.kind == 'STAFF', User.role == 'CUSTOMER_SERVICE']
     if keyword.strip():
         where.append(or_(User.username.contains(keyword.strip(), autoescape=True),
@@ -96,7 +100,7 @@ def users(page: int = Page, page_size: int = Size, keyword: str = '',
 
 
 @router.post('/api/admin/users')
-def create_staff(body: S.StaffCreate, identity: Identity = Depends(staff), db: Session = Depends(get_db)):
+def create_staff(body: S.StaffCreate, identity: Identity = Depends(administrator), db: Session = Depends(get_db)):
     with R.writing(db, identity):
         username = body.username.strip()
         if not body.display_name.strip() or not username:
@@ -107,12 +111,17 @@ def create_staff(body: S.StaffCreate, identity: Identity = Depends(staff), db: S
         user = User(tenant_id=identity.tenant_id, username=username, display_name=body.display_name.strip(),
                     kind='STAFF', user_type='B', role='CUSTOMER_SERVICE', password_hash=hash_password(body.password))
         db.add(user); db.flush()
+        authorized = selected_store_ids(db, identity)
+        ids = body.store_ids if body.store_ids is not None else (authorized if len(authorized) == 1 else [])
+        for store_id in set(ids):
+            require_store(db, identity, store_id)
+            db.add(StaffAccountAccess(user_id=user.id, account_id=store_id))
         result = user_view(user)
     return result
 
 
 @router.patch('/api/admin/users/{user_id}')
-def update_staff(user_id: int, body: S.StaffUpdate, identity: Identity = Depends(staff), db: Session = Depends(get_db)):
+def update_staff(user_id: int, body: S.StaffUpdate, identity: Identity = Depends(administrator), db: Session = Depends(get_db)):
     # Serialize with login and writes by this account; no role or tenant fields are accepted.
     with R.writing(db, identity):
         user = db.scalar(select(User).where(User.id == user_id, User.tenant_id == identity.tenant_id,
@@ -138,9 +147,12 @@ def guest(body: S.Guest, request: Request, response: Response, db: Session = Dep
                                                     ChannelAccount.active.is_(True)))
     if account is None or account.tenant_id is None:
         fail(404, 'STORE_NOT_FOUND', '店铺入口不存在')
-    store_for(db, account.tenant_id)
-    scoped_id = hashlib.sha256(f'{account.tenant_id}:{body.visitor_id}'.encode()).hexdigest()
+    store_for(db, account.tenant_id, account.id)
+    scoped_id = hashlib.sha256(f'{account.tenant_id}:{account.id}:{body.visitor_id}'.encode()).hexdigest()
     user = db.scalar(select(User).where(User.visitor_id == scoped_id))
+    if user is None:
+        legacy_id = hashlib.sha256(f'{account.tenant_id}:{body.visitor_id}'.encode()).hexdigest()
+        user = db.scalar(select(User).where(User.visitor_id == legacy_id, User.account_id == account.id))
     cookie_name = 'foundation_visitor_' + body.entry_code
     cookie = request.cookies.get(cookie_name, '')
     supplied = body.visitor_proof or ''
@@ -152,7 +164,7 @@ def guest(body: S.Guest, request: Request, response: Response, db: Session = Dep
                 fail(409, 'VISITOR_PROOF_REQUIRED', '访客凭证不匹配，请恢复该店铺的原凭证')
             proof = supplied if valid(supplied) else cookie
         else:
-            user = User(tenant_id=account.tenant_id, visitor_id=scoped_id,
+            user = User(tenant_id=account.tenant_id, account_id=account.id, visitor_id=scoped_id,
                         visitor_secret_hash=hashlib.sha256(proof.encode()).hexdigest(),
                         kind='GUEST', user_type='C', role='GUEST',
                         username=f'visitor-{account.tenant_id}-{scoped_id[:24]}', display_name='访客 ' + body.visitor_id[:6])
@@ -236,11 +248,11 @@ def reception_messages(ident: int, after_id: int = Query(0, ge=0), page_size: in
 
 
 @router.get('/api/agent/threads')
-def threads(page: int = Page, page_size: int = Size, status: str = '', keyword: str = '',
+def threads(page: int = Page, page_size: int = Size, status: str = '', keyword: str = '', store_id: int | None = None, platform_code: str = '',
             identity: Identity = Depends(staff), db: Session = Depends(get_db)):
     latest = select(func.max(Conversation.id)).where(Conversation.thread_id == ChatThread.id).correlate(ChatThread).scalar_subquery()
     query = select(ChatThread, Conversation).join(Conversation, Conversation.id == func.coalesce(ChatThread.active_conversation_id, latest))
-    where = [ChatThread.tenant_id == identity.tenant_id, ChatThread.account_id == store_for(db, identity.tenant_id).id,
+    where = [ChatThread.tenant_id == identity.tenant_id, ChatThread.account_id.in_(selected_store_ids(db, identity, store_id, platform_code)),
              Conversation.tenant_id == identity.tenant_id, Conversation.thread_id == ChatThread.id,
              Conversation.account_id == ChatThread.account_id, Conversation.user_id == ChatThread.customer_id]
     if status:
@@ -249,7 +261,8 @@ def threads(page: int = Page, page_size: int = Size, status: str = '', keyword: 
         where.append(Conversation.status == status)
     if keyword.strip():
         query = query.join(User, User.id == ChatThread.customer_id)
-        where.append(User.display_name.contains(keyword.strip(), autoescape=True))
+        where.append(or_(User.display_name.contains(keyword.strip(), autoescape=True),
+                         Conversation.id.in_(select(Message.conversation_id).where(Message.content.contains(keyword.strip(), autoescape=True)))))
     total = db.scalar(select(func.count()).select_from(query.where(*where).subquery()))
     rows = db.execute(query.where(*where).order_by(ChatThread.last_message_at.desc(), ChatThread.id.desc())
                       .offset((page-1)*page_size).limit(page_size)).all()
@@ -278,10 +291,10 @@ def reopen(ident: int, body: S.Reopen, identity: Identity = Depends(staff), db: 
 
 
 @router.get('/api/admin/conversations')
-def history(page: int = Page, page_size: int = Size, customer_id: int | None = None,
+def history(page: int = Page, page_size: int = Size, customer_id: int | None = None, store_id: int | None = None,
             identity: Identity = Depends(staff), db: Session = Depends(get_db)):
     where = [Conversation.tenant_id == identity.tenant_id, Conversation.status == 'CLOSED',
-             Conversation.account_id == store_for(db, identity.tenant_id).id, Conversation.thread_id.is_not(None)]
+             Conversation.account_id.in_(selected_store_ids(db, identity, store_id)), Conversation.thread_id.is_not(None)]
     if customer_id is not None:
         where.append(Conversation.user_id == customer_id)
     total = db.scalar(select(func.count()).select_from(Conversation).where(*where))
@@ -298,3 +311,6 @@ def detail(ident: int, identity: Identity = Depends(staff), db: Session = Depend
 
 from .ai_api import router as ai_router
 router.include_router(ai_router)
+
+from .stores_api import router as stores_router
+router.include_router(stores_router)

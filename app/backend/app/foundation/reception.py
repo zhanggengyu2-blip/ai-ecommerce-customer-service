@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from app.models import ChatThread, Conversation, Message, ReceptionRequest, AuditLog, utcnow
-from .security import fail, validate, store_for
+from .security import fail, validate, require_store
 from .views import conversation_view, message_view
 
 
@@ -33,8 +33,9 @@ def thread_for(db, identity, ident, *, locked=False):
     if locked:
         query = query.with_for_update().execution_options(populate_existing=True)
     thread = db.scalar(query)
-    store = store_for(db, identity.tenant_id)
-    if not thread or thread.account_id != store.id:
+    if thread:
+        require_store(db, identity, thread.account_id)
+    if not thread:
         fail(404, 'THREAD_NOT_FOUND', '会话入口不存在')
     return thread
 
@@ -86,7 +87,7 @@ def new_conversation(db, thread, *, agent=None):
 
 def open_chat(db, identity):
     with writing(db, identity):
-        store = store_for(db, identity.tenant_id)
+        store = require_store(db, identity)
         thread = db.scalar(select(ChatThread).where(ChatThread.tenant_id == identity.tenant_id,
                 ChatThread.account_id == store.id, ChatThread.customer_id == identity.user_id).with_for_update())
         if thread is None:

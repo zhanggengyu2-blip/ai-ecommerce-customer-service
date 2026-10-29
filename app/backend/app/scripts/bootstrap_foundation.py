@@ -3,7 +3,7 @@ import argparse
 from sqlalchemy import select, or_
 from app.core.database import SessionLocal
 from app.core.security import hash_password
-from app.models import Tenant, ChannelAccount, User
+from app.models import Tenant, ChannelAccount, User, StaffAccountAccess
 
 
 def create_store(db, *, name, entry_code, username, password):
@@ -21,8 +21,9 @@ def create_store(db, *, name, entry_code, username, password):
                            platform_code='SELF', category='SELF', commerce_enabled=True, active=True)
     db.add(store)
     user = User(tenant_id=tenant.id, kind='STAFF', user_type='B', role='CUSTOMER_SERVICE',
-                username=username, display_name='客服小林', password_hash=hash_password(password))
+                username=username, is_admin=True, display_name='客服小林', password_hash=hash_password(password))
     db.add(user); db.flush()
+    db.add(StaffAccountAccess(user_id=user.id, account_id=store.id)); db.flush()
     return {'tenant_id': tenant.id, 'account_id': store.id, 'user_id': user.id, 'entry_code': entry_code}
 
 

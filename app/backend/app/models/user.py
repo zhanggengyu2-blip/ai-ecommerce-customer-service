@@ -15,6 +15,8 @@ class User(Base):
     __tablename__ = "user"
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenant.id"), index=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey('channel_account.id'), nullable=True)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default='0')
     email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     kind: Mapped[str] = mapped_column(String(16), default="STAFF", index=True)

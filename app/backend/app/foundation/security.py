@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from app.config.settings import settings
 from app.core.database import get_db
-from app.models import User, Tenant, ChannelAccount, utcnow
+from app.models import User, Tenant, ChannelAccount, StaffAccountAccess, utcnow
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -27,13 +27,54 @@ class Identity:
     session_version: int | None = None
 
 
-def store_for(db: Session, tenant_id: int):
+def store_for(db: Session, tenant_id: int, account_id: int | None = None):
+    """Internal lookup: ambiguous store selection fails closed."""
     tenant = db.get(Tenant, tenant_id)
-    store = db.scalar(select(ChannelAccount).where(ChannelAccount.tenant_id == tenant_id,
-                                                  ChannelAccount.active.is_(True)))
-    if not tenant or not tenant.active or not store:
+    query = select(ChannelAccount).where(ChannelAccount.tenant_id == tenant_id, ChannelAccount.active.is_(True))
+    if account_id is not None:
+        query = query.where(ChannelAccount.id == account_id)
+    rows = db.scalars(query.limit(2)).all()
+    if not tenant or not tenant.active or not rows:
         fail(403, 'STORE_UNAVAILABLE', '店铺不可用或尚未绑定')
+    if len(rows) != 1:
+        fail(422, 'STORE_REQUIRED', '请选择具体店铺')
+    return rows[0]
+
+
+def accessible_store_ids(db, identity, *, active=True):
+    query = select(ChannelAccount.id).join(StaffAccountAccess, StaffAccountAccess.account_id == ChannelAccount.id).where(
+        ChannelAccount.tenant_id == identity.tenant_id, StaffAccountAccess.user_id == identity.user_id)
+    if active:
+        query = query.where(ChannelAccount.active.is_(True))
+    return list(db.scalars(query).all())
+
+
+def require_store(db, identity, account_id=None, *, active=True):
+    if identity.kind == 'customer':
+        user = db.get(User, identity.user_id)
+        allowed = [user.account_id] if user and user.account_id else []
+    else:
+        allowed = accessible_store_ids(db, identity, active=active)
+    if account_id is None:
+        if len(allowed) != 1:
+            fail(422, 'STORE_REQUIRED', '请选择已授权店铺')
+        account_id = allowed[0]
+    if account_id not in allowed:
+        fail(404, 'STORE_NOT_FOUND', '店铺不存在或未授权')
+    store = db.get(ChannelAccount, account_id)
+    if not store or store.tenant_id != identity.tenant_id or (active and not store.active):
+        fail(403, 'STORE_UNAVAILABLE', '店铺已停用')
     return store
+
+
+def selected_store_ids(db, identity, store_id=None, platform_code=''):
+    ids = accessible_store_ids(db, identity)
+    if store_id is not None:
+        ids = [require_store(db, identity, store_id).id]
+    if platform_code:
+        ids = list(db.scalars(select(ChannelAccount.id).where(ChannelAccount.id.in_(ids),
+            ChannelAccount.platform_code == platform_code)).all())
+    return ids
 
 
 def decode(raw: str) -> Identity:
@@ -85,7 +126,11 @@ def validate(db: Session, identity: Identity, *, locked=False) -> User:
             fail(401, 'SESSION_REPLACED', '该账号已在其他接待端登录，请重新登录')
     elif user.kind not in ('CUSTOMER', 'GUEST') or user.user_type != 'C':
         fail(403, 'CUSTOMER_REQUIRED', '需要客户身份')
-    store_for(db, identity.tenant_id)
+    tenant = db.get(Tenant, identity.tenant_id)
+    if not tenant or not tenant.active:
+        fail(403, 'TENANT_UNAVAILABLE', '企业已停用')
+    if identity.kind == 'customer':
+        require_store(db, identity, user.account_id)
     return user
 
 
@@ -118,3 +163,15 @@ def login_session(db: Session, user: User):
     db.flush()
     db.refresh(user)
     return user
+
+
+def require_admin(db, identity):
+    user = validate(db, identity)
+    if identity.kind != 'staff' or not user.is_admin:
+        fail(403, 'ADMIN_REQUIRED', '需要企业管理员权限')
+    return user
+
+
+def administrator(identity: Identity = Depends(staff), db: Session = Depends(get_db)):
+    require_admin(db, identity)
+    return identity

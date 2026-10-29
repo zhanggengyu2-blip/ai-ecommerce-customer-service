@@ -1,6 +1,7 @@
-from sqlalchemy import Boolean, ForeignKey, String, UniqueConstraint
+from datetime import datetime
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
-from app.models.base import Base
+from app.models.base import Base, utcnow
 
 
 class ChannelAccount(Base):
@@ -14,8 +15,9 @@ class ChannelAccount(Base):
     category: Mapped[str] = mapped_column(String(16))  # SELF, ECOMMERCE, MEDIA
     commerce_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    __table_args__ = (UniqueConstraint('platform_code', 'name'),
-                      UniqueConstraint('tenant_id', name='uq_channel_tenant'),
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint('tenant_id', 'platform_code', 'name', name='uq_channel_store_name'),
+                      UniqueConstraint('tenant_id', 'platform_code', 'external_account_id', name='uq_channel_external'),
                       UniqueConstraint('entry_code', name='uq_channel_entry'))
 
 
