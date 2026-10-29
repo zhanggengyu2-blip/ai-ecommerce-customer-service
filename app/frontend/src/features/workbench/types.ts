@@ -16,6 +16,7 @@ export interface WorkbenchMessage {
 }
 
 export interface WorkbenchOrder {
+  isMock?:boolean;
   id: number;
   number: string;
   product: string;

@@ -8,9 +8,11 @@ branch_labels = depends_on = None
 
 def upgrade():
     # Name the frozen unnamed unique so SQLite's batch recreation can remove it.
+    legacy_name=next((u['name'] for u in sa.inspect(op.get_bind()).get_unique_constraints('channel_account')
+        if u['column_names']==['platform_code','name']),None) or 'uq_channel_account_platform_code'
     with op.batch_alter_table('channel_account', naming_convention={'uq': 'uq_%(table_name)s_%(column_0_name)s'}) as b:
         b.drop_constraint('uq_channel_tenant', type_='unique')
-        b.drop_constraint('uq_channel_account_platform_code', type_='unique')
+        b.drop_constraint(legacy_name, type_='unique')
         b.create_unique_constraint('uq_channel_store_name', ['tenant_id', 'platform_code', 'name'])
         b.create_unique_constraint('uq_channel_external', ['tenant_id', 'platform_code', 'external_account_id'])
         b.add_column(sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, server_default=sa.func.current_timestamp()))

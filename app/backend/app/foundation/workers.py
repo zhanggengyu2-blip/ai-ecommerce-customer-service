@@ -14,6 +14,7 @@ from .ai_schemas import ChunkSettings
 from .trace_store import Trace
 from .reception import writing
 from .security import store_for
+from . import orders as O
 from app.models import ChannelAccount
 
 
@@ -76,7 +77,7 @@ def run_knowledge(sessions, ident, token):
             if not job or job.claim_token!=token:return
             if job.attempts>3:raise P.ProviderError('后台处理重试次数已到上限','retry_exhausted')
             tenant_id,actor_id,kind=job.tenant_id,job.created_by_user_id,job.kind
-            from .security import store_for, Identity, require_store, require_admin
+            from .security import Identity, require_store
             account_id=None
             config=db.get(ConfigVersion,job.config_id) if kind=='REBUILD' else M.current(db,tenant_id)
             if not config or config.tenant_id!=tenant_id:raise JobConflict()
@@ -198,6 +199,7 @@ def reply_snapshot(sessions, ident, token):
         return {'tenant_id':c.tenant_id,'account_id':c.account_id,'user_id':c.user_id,'conversation_id':c.id,
             'thread_id':thread.id,'source_id':source.id,'query':source.content,'epoch':job.reception_epoch,
             'roles':roles,'config_version':config.version,'rag':rag,'documents':documents,
+            'orders':[O.order_view(db,o) for o in O.for_conversation(db,c)],
             'history':[{'sender':m.sender_type,'content':m.content[:1600]} for m in reversed(history)],'attempts':job.attempts}
 
 
@@ -257,7 +259,15 @@ def run_reply(sessions, ident, token):
         if snapshot['attempts']>3:raise P.ProviderError('后台任务重试已到上限','retry_exhausted')
         route=Q.route(snapshot['query'],snapshot['history'],snapshot['documents'],snapshot['roles']['dialogue'],trace)
         action=route.action
-        if action=='KNOWLEDGE':
+        order_query=any(word in snapshot['query'] for word in ['订单','发货','物流','包裹'])
+        if order_query and len(snapshot['orders'])==1:
+            fact=snapshot['orders'][0]
+            results=Q.retrieve(route.query,snapshot['documents'],snapshot['roles'],trace,snapshot['rag'],route.document_ids)
+            citations=results
+            text='【模拟订单】'+fact['external_order_id']+'：'+('已超过约定发货时间，尚未发货。建议客服核实并确认创建发货延迟工单。' if fact['delayed'] else '物流轨迹异常，建议客服核实并确认创建物流异常工单。' if fact['shipment_status']=='EXCEPTION' else '当前状态为 '+fact['status']+'，物流状态为 '+fact['shipment_status']+'。')
+            handoff=fact['delayed'] or fact['shipment_status']=='EXCEPTION'
+            with trace.step('order.query','按当前会话店铺查询模拟订单事实') as node:node['output']={'store_id':snapshot['account_id'],'order':fact}
+        elif action=='KNOWLEDGE':
             results=Q.retrieve(route.query,snapshot['documents'],snapshot['roles'],trace,snapshot['rag'],route.document_ids)
             if not results:handoff=True;text='当前有效知识还不足以确认这个问题，我先为您联系人工客服。'
             else:
@@ -292,7 +302,7 @@ def run_reply(sessions, ident, token):
             route='KNOWLEDGE' if citations else 'HUMAN' if handoff else 'CLARIFY',model=snapshot.get('roles',{}).get('dialogue',{}).get('model_id',''),
             reply_message_id=result,final_reply=text if result else '',handoff=handoff and result is not None,
             fallback=bool(error),error=error,used_context=bool(snapshot.get('history')),
-            context_sources={'current_reception_message_count':len(snapshot.get('history',[])),'knowledge':citations})
+            context_sources={'current_reception_message_count':len(snapshot.get('history',[])),'knowledge':citations,'orders':snapshot.get('orders',[])})
     except Exception as exc:
         if trace:trace.finish(status='FAILED',outcome='WRITE_CONFLICT',error=safe_reason(exc))
         # Retry only after the lease expires. The same source key still fences delivery.

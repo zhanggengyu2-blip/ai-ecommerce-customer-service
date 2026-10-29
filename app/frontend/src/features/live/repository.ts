@@ -1,3 +1,4 @@
+import {orderView,type ServiceOrder} from './service';
 import type { WorkbenchRepository } from '../workbench/mockRepository';
 import type { WorkbenchConversation, WorkbenchMessage } from '../workbench/types';
 import { allPages, readMessages, staffApi as api, type Reception, type Staff, type StoredMessage } from './api';
@@ -21,6 +22,7 @@ export function createLiveRepository(): WorkbenchRepository {
     threadMessages.set(c.thread_id, messages);
     const history = await allPages<Reception>(api, `/api/admin/conversations?customer_id=${c.user_id}&store_id=${c.store_id}`);
     history.forEach(h => receptions.set(h.id, h));
+    const context=await api<{orders:ServiceOrder[]}>(`/api/agent/conversations/${c.id}/context`);
     const row: WorkbenchConversation = { id: c.id, customerId: c.user_id, customer: c.customer_name,
       storeId:c.store_id, storeName:c.store_name, platformCode:c.platform_code, latestMessage:c.latest_message,
       avatar: c.customer_name[0] || '客', tone: 'blue', status: c.status,
@@ -30,7 +32,7 @@ export function createLiveRepository(): WorkbenchRepository {
       timelineHistory: [...messages.filter(m => m.conversation_id !== c.id).map(messageView),
         ...(messages.some(m => m.conversation_id !== c.id) ? [{ id: -c.id, sender: 'system' as const,
           name: '', kind: 'divider' as const, content: `本次接待 #${c.id}`, createdAt: c.started_at }] : [])],
-      orders: [], tickets: [], suggestion: '', summary: c.consultation_summary || undefined,
+      orders: context.orders.map(orderView), tickets: [], suggestion: '', summary: c.consultation_summary || undefined,
       history: history.filter(h => h.id !== c.id).map(h => ({ id: h.id, endedAt: h.closed_at || h.last_message_at,
         agent: h.agent_name || '尚未接入人工', summary: h.consultation_summary || '尚未生成摘要',
         messages: messages.filter(m => m.conversation_id === h.id).map(messageView) })) };

@@ -16,7 +16,8 @@ export interface StoredMessage {
 export interface KnowledgeSource { id: number; document_id: number; document_title: string; version_id: number; version: number; score: number; content: string }
 export const STAFF_TOKEN = 'foundation-staff-token';
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  status:number; code:string;
+  constructor(status:number, code:string, message:string) { super(message); this.status=status; this.code=code; }
 }
 export function createApi(token: () => string | null, staff = false) {
   return async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {

@@ -8,3 +8,4 @@ from .generation import AiGeneration, KnowledgeJob
 from .trace import QuestionTrace, QuestionTraceNode, QuestionTracePayload
 from .system import AuditLog, ConfigVersion, PromptTemplate
 from .eshop import EshopCustomer, EshopProduct, EshopOrder, EshopOrderItem, EshopPayment, EshopShipment, EshopRefund, EshopInventoryLog, EshopOperation
+from .service import ChannelEnvelope, ServiceOrder, ServiceTicket, TicketNote

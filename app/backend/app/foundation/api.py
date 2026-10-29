@@ -314,3 +314,9 @@ router.include_router(ai_router)
 
 from .stores_api import router as stores_router
 router.include_router(stores_router)
+from .channels import router as channel_router
+from .tickets import router as tickets_router
+router.include_router(channel_router)
+router.include_router(tickets_router)
+from .demo import router as demo_router
+router.include_router(demo_router)
