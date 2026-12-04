@@ -31,6 +31,9 @@ export interface WorkbenchOrder {
   address: string;
   carrier: string;
   tracking: string;
+  promisedShipAt?: string;
+  shipmentStatus?: string;
+  logisticsHistory?: { time:string;description:string }[];
 }
 
 export interface WorkbenchTicket {

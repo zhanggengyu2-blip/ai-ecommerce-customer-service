@@ -1,3 +1,5 @@
+import { isPortfolio } from '../portfolio/mode.ts';
+
 export interface Reception {
   store_id:number; store_name:string; platform_code:string; latest_message:string;
   id: number; thread_id: number; user_id: number; customer_name: string;
@@ -21,6 +23,10 @@ export class ApiError extends Error {
 }
 export function createApi(token: () => string | null, staff = false) {
   return async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
+    if (isPortfolio) {
+      const { portfolioRequest } = await import('../portfolio/transport.ts');
+      return portfolioRequest<T>(path, body, method, staff ? null : token());
+    }
     const headers: Record<string, string> = {};
     if (token()) headers.Authorization = `Bearer ${token()}`;
     if (body !== undefined && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';

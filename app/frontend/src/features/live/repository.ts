@@ -57,7 +57,9 @@ export function createLiveRepository(): WorkbenchRepository {
       const conversations: WorkbenchConversation[] = [];
       for (const c of [...new Map(items.map(c => [c.thread_id, c])).values()]) {
         const cached = rows.get(c.id);
-        conversations.push(cached && revisions.get(c.thread_id) === c.thread_revision ? cached : await convert(c));
+        const sameMetadata = cached?.storeName === c.store_name && cached?.platformCode === c.platform_code
+          && cached?.agent === c.agent_name;
+        conversations.push(cached && sameMetadata && revisions.get(c.thread_id) === c.thread_revision ? cached : await convert(c));
         revisions.set(c.thread_id, c.thread_revision || 0);
       }
       return { staff: { id: staff.id, name: staff.display_name, online: staff.work_status === 'ONLINE' }, conversations };

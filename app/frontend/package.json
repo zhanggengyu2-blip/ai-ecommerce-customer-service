@@ -4,10 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite --mode portfolio",
+    "dev:fullstack": "vite",
+    "build": "vue-tsc --noEmit && vite build --mode portfolio",
+    "build:fullstack": "vue-tsc --noEmit && vite build",
     "test": "node --test tests/*.test.mjs",
-    "test:e2e": "node --test tests/*.e2e.mjs"
+    "test:e2e": "node --test tests/portfolio.e2e.mjs",
+    "test:e2e:fullstack": "node --test tests/workflow.e2e.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",

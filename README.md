@@ -1,5 +1,16 @@
 # AI 电商统一客服与售后协同中心 V2.0
 
+当前分支是用于简历和面试的静态作品集。进入首页即可使用统一客服工作台，体验数据由浏览器保存。正式访问域名为 [service.zack-chueng.cn](https://service.zack-chueng.cn)。
+
+```bash
+pnpm --dir app/frontend install --frozen-lockfile
+pnpm --dir app/frontend build
+```
+
+构建输出为 `app/frontend/dist/`，可直接部署到 Nginx。打开「体验说明」可了解本地接待规则、数据存储范围并恢复初始数据。启动、发布及验收步骤见[静态作品集部署与验收](docs/静态作品集部署与验收.md)。
+
+下文记录原 V2 全栈版本的功能及运行方式。使用[全栈分支](https://github.com/zhanggengyu2-blip/ai-ecommerce-customer-service/tree/feature/multichannel-service-v2)可按原命令运行。在当前分支运行全栈时请用下文带 `:fullstack` 的命令。
+
 在原有 AI 电商智能客服基础上增量扩展的多平台、多店铺客服应用。一个客服团队可以在统一工作台接待已授权店铺的咨询，查询模拟订单事实，把需要跟进的售后诉求转成工单，再向企业协作系统提供脱敏异常事件。
 
 ## 实际可用的功能
@@ -36,7 +47,7 @@
 python3.12 -m venv app/.venv
 app/.venv/bin/python -m pip install -r app/backend/requirements.lock.txt
 pnpm --dir app/frontend install --frozen-lockfile
-pnpm --dir app/frontend build
+pnpm --dir app/frontend build:fullstack
 app/.venv/bin/python app/scripts/foundation_backend.py
 ```
 
@@ -52,7 +63,7 @@ app/.venv/bin/python app/scripts/foundation_backend.py
 
 ```bash
 cd app/frontend
-VITE_API_TARGET=http://127.0.0.1:8002 pnpm dev --host 127.0.0.1 --port 6174
+VITE_API_TARGET=http://127.0.0.1:8002 pnpm dev:fullstack --host 127.0.0.1 --port 6174
 ```
 
 开发入口为 http://127.0.0.1:6174/?mode=live。旧 `app/README.md`、旧电商后台和预览页不是当前 foundation 模式的运行说明。
@@ -79,14 +90,14 @@ VITE_API_TARGET=http://127.0.0.1:8002 pnpm dev --host 127.0.0.1 --port 6174
 ```bash
 PYTHONPATH=app/backend JWT_SECRET=foundation-tests-distinct-local-key-2026 app/.venv/bin/python -m unittest discover -s app/backend/tests -v
 pnpm --dir app/frontend test
-pnpm --dir app/frontend build
+pnpm --dir app/frontend build:fullstack
 ```
 
 真实浏览器测试使用独立临时 SQLite 和测试账号，不读取现有聊天库或模型 Key：
 
 ```bash
 pnpm --dir app/frontend exec playwright install chromium
-pnpm --dir app/frontend test:e2e
+pnpm --dir app/frontend test:e2e:fullstack
 ```
 
 浏览器测试需要先完成前端构建。默认使用 `app/.venv/bin/python`，可通过 `E2E_PYTHON` 指定 Python 3.12 环境。截图保存在 `output/multichannel-v2/`，仅含自动创建的模拟数据。

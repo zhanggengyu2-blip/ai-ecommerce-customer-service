@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue';
 import LiveServicePanel from '../live/LiveServicePanel.vue';
-import {platformLabels,matchesScope} from '../../features/live/multichannel';
+import PortfolioOrderLookup from '../live/PortfolioOrderLookup.vue';
+import { isPortfolio } from '../../features/portfolio/mode';
+import { platformLabels, matchesScope, type Store } from '../../features/live/multichannel';
 import { ElMessage } from 'element-plus/es/components/message/index.mjs';
 import { useWorkbench, WorkbenchKey } from '../../features/workbench/useWorkbench';
 import type { WorkbenchConversation, WorkbenchOrder, WorkbenchTicket } from '../../features/workbench/types';
@@ -13,12 +15,23 @@ import OrderDetailDialog from '../../features/workbench/components/OrderDetailDi
 import TicketDialog from '../../features/workbench/components/TicketDialog.vue';
 import '../../features/workbench/workbench.css';
 
-defineProps<{ embedded?: boolean }>();
+const props = defineProps<{ embedded?: boolean; accessibleStores?: Store[] }>();
 const context = inject(WorkbenchKey) || useWorkbench();
 const { capabilities, loadError, refresh, conversations, current, selectedId, staff, loading, presenceBusy, actionBusy, composer, isOwner,
   select, toggleAssist, setOnline, claim, close, reopen, send, attach, incoming, saveTicket, generate } = context;
 const search = ref(''), platformFilter=ref(''), storeFilter=ref('');
-const storeOptions=computed(()=>[...new Map(conversations.value.filter(c=>!platformFilter.value||c.platformCode===platformFilter.value).map(c=>[c.storeId,{id:c.storeId,name:c.storeName}])).values()].filter(s=>s.id));
+const storeOptions = computed(() => {
+  if (props.accessibleStores) {
+    return props.accessibleStores.filter(store => !platformFilter.value || store.platform_code === platformFilter.value);
+  }
+  const stores = new Map<number, {id: number; name: string}>();
+  for (const row of conversations.value) {
+    if (row.storeId && (!platformFilter.value || row.platformCode === platformFilter.value)) {
+      stores.set(row.storeId, {id: row.storeId, name: row.storeName || ''});
+    }
+  }
+  return [...stores.values()];
+});
 watch(platformFilter,()=>storeFilter.value='');
 const filter = ref('all');
 const mobileChat = ref(false), mobileRelated = ref(false);
@@ -147,8 +160,8 @@ function addEmoji(emoji: string) { if (composer.value) { composer.value.text += 
         <button v-if="mobileRelated" class="wb-related-backdrop" @click="mobileRelated = false" aria-label="关闭关联资料"></button>
         <aside class="wb-related" aria-label="相关订单与客服工单">
           <div class="wb-related-mobile-head"><strong>关联资料</strong><button class="wb-icon-button" @click="mobileRelated = false" aria-label="关闭关联资料"><Icon name="Close" /></button></div>
-          <section class="wb-related-section"><div class="wb-related-title"><h2>相关订单 <span class="wb-count-neutral">{{ current?.orders.length || 0 }}</span></h2></div>
-            <div v-for="order in displayedOrders" :key="order.id" class="wb-order-card"><div class="wb-order-card-head"><strong>{{order.isMock?'模拟订单 · ':''}}{{ order.number }}</strong><span class="wb-order-status" :class="{ delivered: order.status === '已签收' }">{{ order.status }}</span></div><div class="wb-order-product"><ProductThumbnail :kind="order.thumbnail" :src="order.imageUrl" /><div><strong>{{ order.product }}</strong><small>{{ order.variant }} × {{ order.quantity }}</small><b>{{ money(order.amount) }}</b></div></div><button class="wb-order-detail-link" @click="openOrder(order)">订单详情<Icon name="ArrowRight" /></button></div>
+          <section class="wb-related-section"><div class="wb-related-title"><h2>相关订单 <span class="wb-count-neutral">{{ current?.orders.length || 0 }}</span></h2><PortfolioOrderLookup v-if="isPortfolio" /></div>
+            <div v-for="order in displayedOrders" :key="order.id" class="wb-order-card"><div class="wb-order-card-head"><strong>{{!isPortfolio && order.isMock?'模拟订单 · ':''}}{{ order.number }}</strong><span class="wb-order-status" :class="{ delivered: order.status === '已签收' }">{{ order.status }}</span></div><div class="wb-order-product"><ProductThumbnail :kind="order.thumbnail" :src="order.imageUrl" /><div><strong>{{ order.product }}</strong><small>{{ order.variant }} × {{ order.quantity }}</small><b>{{ money(order.amount) }}</b></div></div><button class="wb-order-detail-link" @click="openOrder(order)">订单详情<Icon name="ArrowRight" /></button></div>
             <button v-if="current && current.orders.length > 1" class="wb-expand-orders" @click="ordersExpanded = !ordersExpanded">{{ ordersExpanded ? '收起其他订单' : `查看另外 ${current.orders.length - 1} 笔订单` }}<Icon :name="ordersExpanded ? 'ArrowDown' : 'ArrowRight'" /></button>
             <div v-if="!current?.orders.length" class="wb-related-empty"><Icon name="ShoppingBag" /><p>{{ current ? '暂无关联订单' : '选择会话后查看订单' }}</p><small v-if="current">核实订单后，再记录售后诉求</small></div>
           </section>
@@ -163,7 +176,7 @@ function addEmoji(emoji: string) { if (composer.value) { composer.value.text += 
     <OrderDetailDialog v-model="orderOpen" :order="selectedOrder" />
     <TicketDialog v-model="ticketOpen" :conversation="ticketConversation" :order="ticketOrder" :ticket="editingTicket" :save="saveTicket" @saved="ticketSaved" />
     <el-dialog v-model="closeConfirm" title="完结本次会话？" width="420px" class="wb-dialog" align-center append-to-body :close-on-click-modal="!actionBusy" :close-on-press-escape="!actionBusy" :show-close="!actionBusy">
-      <p class="pv-close-description">确认完结与{{ closingConversation?.customer }}的本次会话吗？{{ capabilities.assist ? '聊天记录和客服工单会保留，客户再次发消息时将由 AI 优先接待。' : '聊天记录会保留，客户再次发消息时将开始新的接待，等待客服接入。' }}</p>
+      <p class="pv-close-description">确认完结与{{ closingConversation?.customer }}的本次会话吗？{{ isPortfolio ? '聊天记录和工单会保留。客户再次发消息时将开始新的接待。' : capabilities.assist ? '聊天记录和客服工单会保留，客户再次发消息时将由 AI 优先接待。' : '聊天记录会保留，客户再次发消息时将开始新的接待，等待客服接入。' }}</p>
       <template #footer><button class="wb-btn" :disabled="actionBusy" @click="closeConfirm=false">继续接待</button><button class="wb-btn primary" :disabled="actionBusy" @click="confirmClose">{{ actionBusy ? '正在完结' : '确认完结' }}</button></template>
     </el-dialog>
     <el-dialog v-model="chooseOrderOpen" title="选择本次工单关联的订单" width="520px" class="wb-dialog" align-center><p class="wb-dialog-intro">一张工单对应一笔订单，选择后关联信息将固定。</p><button v-for="order in ticketConversation?.orders || []" :key="order.id" class="wb-order-choice" @click="chooseTicketOrder(order)"><ProductThumbnail :kind="order.thumbnail" :src="order.imageUrl" small /><span><strong>{{ order.product }}</strong><small>{{ order.number }}</small><small>{{ order.variant }} × {{ order.quantity }}</small></span><span class="wb-choice-action">{{ ticketConversation?.tickets.some(t => t.orderId === order.id) ? '补充诉求' : '新增记录' }}<Icon name="ArrowRight" /></span></button></el-dialog>

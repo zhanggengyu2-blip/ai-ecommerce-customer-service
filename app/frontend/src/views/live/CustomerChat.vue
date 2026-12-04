@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isPortfolio } from '../../features/portfolio/mode';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { createApi, readMessages, type Reception, type StoredMessage } from '../../features/live/api';
 import { timeOf } from '../../features/workbench/types';
@@ -17,7 +18,7 @@ async function scroll() { await nextTick(); if(timeline.value) timeline.value.sc
 async function initialize() {
   if (busy.value) return; busy.value = true; loading.value = true; error.value = '';
   try {
-    const key = `foundation-visitor:${entry}`;
+    const key = `${isPortfolio ? 'portfolio-visitor' : 'foundation-visitor'}:${entry}`;
     const previous = localStorage.getItem(key);
     const visitor = previous ? JSON.parse(previous) : {visitor_id: crypto.randomUUID(), visitor_proof: crypto.randomUUID()};
     localStorage.setItem(key, JSON.stringify(visitor));
